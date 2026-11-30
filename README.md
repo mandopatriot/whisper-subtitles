@@ -8,6 +8,9 @@ server.
 It does two jobs with one Whisper server, and only one piece of audio goes
 to the server at a time. Writing a subtitle goes before syncing one.
 
+It needs HolyArrs 1.3.11 or later, the first release with plugin subtitle
+sites.
+
 ## Subtitles written from the audio
 
 Add a subtitle site of kind **Plugin** with the address

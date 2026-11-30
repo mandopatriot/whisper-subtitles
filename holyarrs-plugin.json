@@ -12,10 +12,13 @@
     "Each saved or upgraded subtitle scoring under the threshold is checked and synced when sure. Subtitles this plugin wrote are not checked again.",
     "To check titles by hand, list their ids in Check these titles and save.",
     "Only audio tracks tagged with a language are offered; untagged tracks, commentary and audio description are not.",
-    "Timing is most precise when your Whisper server returns word timings, as Faster-Whisper based engines do. Whisper Pro ASR's INTEL-WHISPER engine returns phrase timings only unless INTEL_WORD_TIMESTAMPS=true is set, so with phrase timings sync moves only subtitles off by 1 second or more, and written subtitles can be up to half a second off."
+    "Sync is precise with word timings from Faster-Whisper engines. INTEL-WHISPER gives phrases unless INTEL_WORD_TIMESTAMPS=true: then it fixes 1 second or more.",
+    "Subtitles written from phrase timings can be up to half a second off."
   ],
+  "whats_new": "First release.",
   "licence": "AGPL-3.0",
   "category": "Subtitles",
+  "repo": "https://github.com/mandopatriot/whisper-subtitles",
   "support_url": "https://github.com/mandopatriot/whisper-subtitles/issues",
   "icon_file": "icon.svg",
   "access": {
@@ -40,5 +43,5 @@
     {"key": "check_titles", "label": "Check these titles", "type": "text", "default": "", "help": "Title ids, separated by commas. Saving runs them once, skipping the score threshold. Every other rule still applies."},
     {"key": "check_only", "label": "Check only", "type": "toggle", "default": "false", "help": "Sync logs what it would change and changes nothing. Writing subtitles is not affected."}
   ],
-  "min_app_version": "1.3.1"
+  "min_app_version": "1.3.11"
 }

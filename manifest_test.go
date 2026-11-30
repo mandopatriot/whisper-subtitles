@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestManifest checks holyarrs-plugin.json field by field, so a change to
@@ -21,6 +22,8 @@ func TestManifest(t *testing.T) {
 		ID            string `json:"id"`
 		Name          string `json:"name"`
 		SupportURL    string `json:"support_url"`
+		Repo          string `json:"repo"`
+		WhatsNew      string `json:"whats_new"`
 		IconFile      string `json:"icon_file"`
 		Version       string `json:"version"`
 		Licence       string `json:"licence"`
@@ -45,11 +48,14 @@ func TestManifest(t *testing.T) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != "whisper-subtitles" || m.Name != "Whisper Subtitles" || m.Licence != "AGPL-3.0" || m.MinAppVersion != "1.3.1" || m.Version != "0.1.0" {
+	if m.ID != "whisper-subtitles" || m.Name != "Whisper Subtitles" || m.Licence != "AGPL-3.0" || m.MinAppVersion != "1.3.11" || m.Version != "0.1.0" {
 		t.Errorf("id/name/licence/min_app_version/version = %q %q %q %q %q", m.ID, m.Name, m.Licence, m.MinAppVersion, m.Version)
 	}
 	if m.SupportURL != "https://github.com/mandopatriot/whisper-subtitles/issues" {
 		t.Errorf("support_url = %q", m.SupportURL)
+	}
+	if m.Repo != "https://github.com/mandopatriot/whisper-subtitles" || m.WhatsNew == "" || utf8.RuneCountInString(m.WhatsNew) > 300 {
+		t.Errorf("repo = %q, whats_new = %q", m.Repo, m.WhatsNew)
 	}
 	// The icon becomes a base64 data URL, which HolyArrs takes under 48 KB:
 	// the file stays well under 36 KB. A flat SVG with nothing loaded or run.
@@ -102,14 +108,15 @@ func TestManifest(t *testing.T) {
 			t.Errorf("setting %d = %s %s %s, want %s %s %s", i, s.Key, s.Type, s.Default, w.key, w.typ, w.def)
 		}
 	}
-	// HolyArrs's page limits (plugins/manifest.go): 12 plain items of at most
-	// 600 bytes, and 4000 for the long description.
-	if len(m.HowItWorks) > 12 || len(m.LongDescription) > 4000 || strings.ContainsAny(m.LongDescription, "<>") {
-		t.Errorf("how_it_works has %d items, long_description %d bytes", len(m.HowItWorks), len(m.LongDescription))
+	// The plugin catalog's limits (HolyArrs-Plugins check.py), tighter than
+	// the app's: 1 to 8 plain steps of at most 160 characters, and 2000 for
+	// the long description.
+	if len(m.HowItWorks) < 1 || len(m.HowItWorks) > 8 || utf8.RuneCountInString(m.LongDescription) > 2000 || strings.ContainsAny(m.LongDescription, "<>") {
+		t.Errorf("how_it_works has %d items, long_description %d characters", len(m.HowItWorks), utf8.RuneCountInString(m.LongDescription))
 	}
 	timing := false
 	for _, s := range m.HowItWorks {
-		if len(s) > 600 || strings.TrimSpace(s) == "" || strings.ContainsAny(s, "<>") {
+		if utf8.RuneCountInString(s) > 160 || strings.TrimSpace(s) == "" || strings.ContainsAny(s, "<>") {
 			t.Errorf("how_it_works item too long or not plain: %q", s)
 		}
 		// The timing source is said plainly (CLAUDE.local.md): word timings
