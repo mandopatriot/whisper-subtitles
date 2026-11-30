@@ -23,6 +23,7 @@ func TestManifest(t *testing.T) {
 		Name          string `json:"name"`
 		SupportURL    string `json:"support_url"`
 		Repo          string `json:"repo"`
+		SupportEmail  string `json:"support_email"`
 		WhatsNew      string `json:"whats_new"`
 		IconFile      string `json:"icon_file"`
 		Version       string `json:"version"`
@@ -56,6 +57,9 @@ func TestManifest(t *testing.T) {
 	}
 	if m.Repo != "https://github.com/mandopatriot/whisper-subtitles" || m.WhatsNew == "" || utf8.RuneCountInString(m.WhatsNew) > 300 {
 		t.Errorf("repo = %q, whats_new = %q", m.Repo, m.WhatsNew)
+	}
+	if m.SupportEmail != "github@mandomedia.org" {
+		t.Errorf("support_email = %q", m.SupportEmail)
 	}
 	// The icon becomes a base64 data URL, which HolyArrs takes under 48 KB:
 	// the file stays well under 36 KB. A flat SVG with nothing loaded or run.

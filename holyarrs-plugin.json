@@ -19,6 +19,7 @@
   "licence": "AGPL-3.0",
   "category": "Subtitles",
   "repo": "https://github.com/mandopatriot/whisper-subtitles",
+  "support_email": "github@mandomedia.org",
   "support_url": "https://github.com/mandopatriot/whisper-subtitles/issues",
   "icon_file": "icon.svg",
   "access": {
