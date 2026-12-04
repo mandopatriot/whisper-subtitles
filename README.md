@@ -75,8 +75,11 @@ between the last line heard at one shift and the first heard at the next.
 Where the video has a scene the subtitle lacks, the break goes in the widest
 gap between the lines there. Where the subtitle has a scene the video lacks,
 HolyArrs leaves out its lines, so the break goes right after them. A line
-heard in the audio is never left out: if every place would leave one out,
-or a piece in between hears a third shift, the subtitle is left alone.
+the plugin heard in the audio is never left out or moved by the wrong shift:
+if every place would do that, or a piece in between hears three or more
+lines agreeing on a third shift, the subtitle is left alone. A line Whisper didn't
+make out can still be left out, if it falls inside a stretch where the
+subtitle has more than the video.
 
 Waiting syncs are kept in the plugin's data folder, so a restart picks them
 up again; one cut off by the restart runs again from its start. A sync

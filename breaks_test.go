@@ -263,6 +263,27 @@ func TestCheckBreakProbeRefusals(t *testing.T) {
 	r.noSync(t)
 }
 
+// Lines at neither shift are a third part only when they agree on a shift
+// of their own, clearly apart from both.
+func TestThirdShift(t *testing.T) {
+	for _, c := range []struct {
+		ds   []float64
+		want int
+	}{
+		{[]float64{22000, 22100, 21900}, 3},            // a part 20 s off
+		{[]float64{22000, 22100}, 0},                   // two are noise
+		{[]float64{2800, 3100, 900, 6900, 7400}, 0},    // rough timings around 2000 and 6500
+		{[]float64{22000, 26000, 30000, -9000}, 0},     // scattered
+		{[]float64{3100, 3150, 3200}, 0},               // within 1.2 s of a: rough, not a part
+		{[]float64{3300, 3350, 3400}, 3},               // 1.35 s from a, together: a part
+		{[]float64{-40000, -40100, -39900, -40050}, 4}, // far on the other side
+	} {
+		if n, _ := thirdShift(c.ds, 2000, 6500); n != c.want {
+			t.Errorf("%v: %d, want %d", c.ds, n, c.want)
+		}
+	}
+}
+
 // The request: one offset is sent as before, with no breaks key.
 func TestSyncFixBody(t *testing.T) {
 	b, _ := json.Marshal(SyncFix{OffsetMS: 2000})

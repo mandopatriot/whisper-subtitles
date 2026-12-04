@@ -128,7 +128,7 @@ func hearWindow(cues []Cue, base int64, place func(ms int64) (float64, bool), la
 		say(cues[ci])
 		if r.next()%5 == 0 && ci+1 < len(cues) {
 			// Only lines said back to back are heard as one segment.
-			if nv, ok := place(cues[ci+1].StartMs); ok && nv-v < 6000 {
+			if nv, ok := place(cues[ci+1].StartMs); ok && nv >= v && nv-v < 6000 {
 				text += " " + cues[ci+1].Text
 				ci++
 				say(cues[ci])

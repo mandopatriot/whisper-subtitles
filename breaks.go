@@ -260,7 +260,7 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 			side int
 		}
 		var pool []mark
-		add := func(as []anchor) (na, nb, no int) {
+		add := func(as []anchor) (na, nb int, other []float64) {
 			for _, x := range as {
 				if x.at < lo || x.at > hi {
 					continue
@@ -273,7 +273,7 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 					nb++
 					pool = append(pool, mark{x, sd})
 				default:
-					no++
+					other = append(other, x.d)
 				}
 			}
 			return
@@ -284,7 +284,7 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 		var heardSpans [][2]float64
 		var heardWins []WindowText
 		for w := a.LastWin; w <= b.FirstWin; w++ {
-			if wins[w].Err == nil {
+			if wins[w].Err == nil && heardIn(wins[w], subLang) {
 				heardSpans = append(heardSpans, [2]float64{float64(wins[w].BaseMs), float64(wins[w].BaseMs + durMs)})
 				heardWins = append(heardWins, wins[w])
 			}
@@ -338,16 +338,17 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 			if n, first := lostWindows([]WindowText{w}); n > 0 {
 				return nil, fmt.Errorf("%w: a probe window was lost to the connection (%v)", errCutOff, first)
 			}
-			var na, nb, no int
+			var na, nb int
+			var other []float64
 			if w.Err == nil && heardIn(w, subLang) {
-				na, nb, no = add(anchorsFor(r.cands, []WindowText{w}, []bool{true}, 1, r.words))
+				na, nb, other = add(anchorsFor(r.cands, []WindowText{w}, []bool{true}, 1, r.words))
 				heardSpans = append(heardSpans, [2]float64{float64(w.BaseMs), float64(w.BaseMs + durMs)})
 				heardWins = append(heardWins, w)
 			}
-			k.logf("%s: heard %d lines at %+d ms, %d at %+d ms, %d at neither", name, na, a.OffsetMs, nb, b.OffsetMs, no)
-			switch {
-			case no > na+nb:
-				return nil, rule("break %d: the probe at %s heard mostly a third shift", s, srtStamp(start))
+			k.logf("%s: heard %d lines at %+d ms, %d at %+d ms, %d at neither", name, na, a.OffsetMs, nb, b.OffsetMs, len(other))
+			switch n, at := thirdShift(other, a.raw, b.raw); {
+			case n > 0:
+				return nil, rule("break %d: the probe at %s heard %d lines at a third shift, %+d ms", s, srtStamp(start), n, at)
 			case na+nb == 0:
 				empty++
 				continue
@@ -365,14 +366,20 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 		// A match of two merged lines proves only its first line's shift.
 		// Lines between the last one heard at a's shift and the first at
 		// b's that no anchor settles are looked for, loosely, at both.
+		// Loose matches are protected like anchors: one at a's shift is never
+		// left out, and each must move with the shift it was said at.
 		lastSaidA, firstSaidB := lastA.first, firstB.first
+		saidA, saidB := map[int]bool{}, map[int]bool{}
 		for c := lastA.first + 1; c < firstB.first; c++ {
 			switch saidAt(cues[c], heardWins, a.raw, b.raw) {
 			case 0:
+				saidA[c] = true
+				heardA[c] = true
 				if c > lastSaidA && c < firstSaidB {
 					lastSaidA = c
 				}
 			case 1:
+				saidB[c] = true
 				if c < firstSaidB && c > lastSaidA {
 					firstSaidB = c
 				}
@@ -395,6 +402,12 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 			a.OffsetMs, b.OffsetMs, srtStamp(cues[lastA.first].StartMs), srtStamp(cues[firstB.first].StartMs))
 		for _, m := range pool {
 			heard[s-1+m.side][m.first] = true
+		}
+		for c := range saidA {
+			heard[s-1][c] = true
+		}
+		for c := range saidB {
+			heard[s][c] = true
 		}
 	}
 	// Every line heard in a part's windows was heard at that part's shift.
@@ -480,6 +493,31 @@ func saidAt(c Cue, heard []WindowText, a, b float64) int {
 		return 1
 	}
 	return -1
+}
+
+// thirdShift says whether lines heard at neither shift a nor b agree on a
+// shift of their own, clearly apart from both: at least fitMinAnchors of
+// them within fitInlierTolMs of their median, which is more than twice that
+// from a and b. It gives how many and the shift, or 0. Lines just outside
+// the tolerance, scattered around a or b, are rough timings, not a part.
+func thirdShift(ds []float64, a, b float64) (int, int64) {
+	if len(ds) < fitMinAnchors {
+		return 0, 0
+	}
+	m := median(ds)
+	if math.Abs(m-a) <= 2*fitInlierTolMs || math.Abs(m-b) <= 2*fitInlierTolMs {
+		return 0, 0
+	}
+	n := 0
+	for _, d := range ds {
+		if math.Abs(d-m) <= fitInlierTolMs {
+			n++
+		}
+	}
+	if n < fitMinAnchors {
+		return 0, 0
+	}
+	return n, int64(math.Round(m/10) * 10)
 }
 
 // heardIn says whether a probe window heard the subtitle's language, as

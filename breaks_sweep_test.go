@@ -11,7 +11,9 @@ import (
 // TestBreakSweep places breaks in 30 films at 3 places each, for an added
 // scene and a cut one, with phrase and word timings, with and without a
 // wider gap at the change of scene, and prints how often the break lands on
-// the right line. Opt-in (about 2 minutes): set WHISPER_SUBTITLES_SWEEP=1.
+// the right line. Opt-in (about 4 minutes): run it with
+// WHISPER_SUBTITLES_SWEEP=1 go test -v -run TestBreakSweep, since go test
+// shows what a passing test prints only with -v.
 // Every run must keep every line heard in the audio.
 func TestBreakSweep(t *testing.T) {
 	if os.Getenv("WHISPER_SUBTITLES_SWEEP") == "" {
