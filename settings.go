@@ -16,6 +16,7 @@ const (
 	defJobTimeoutMinutes = 180
 	defTranscribe        = true
 	defSync              = true
+	defRecheckSynced     = false
 )
 
 // Setting limits.
@@ -37,6 +38,8 @@ type Settings struct {
 	CheckOnly         bool
 	Transcribe        bool // be a subtitle site that writes subtitles from the audio
 	Sync              bool // line up saved subtitles
+	// RecheckSynced lets subtitles this plugin synced be checked again.
+	RecheckSynced bool
 }
 
 // readSettings reads HOLYARRS_PLUGIN_SETTING_<KEY> from getenv. A value that
@@ -89,6 +92,7 @@ func readSettings(getenv func(string) string) (Settings, []string) {
 	s.CheckOnly = toggle("check_only", false)
 	s.Transcribe = toggle("transcribe", defTranscribe)
 	s.Sync = toggle("sync", defSync)
+	s.RecheckSynced = toggle("recheck_synced", defRecheckSynced)
 	s.CheckTitlesRaw = get("check_titles")
 	ids, bad := parseTitleIDs(s.CheckTitlesRaw)
 	s.CheckTitles = ids

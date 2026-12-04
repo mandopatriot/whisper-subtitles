@@ -57,6 +57,9 @@ type fakeAV struct {
 	// hearAt, when set, hears a window heard has none for, such as a
 	// probe between the usual windows.
 	hearAt func(start int64) Transcript
+	// baseOff puts each window's first block this many ms after the start
+	// asked for, as a real file's blocks do.
+	baseOff int64
 }
 
 func (f *fakeAV) Duration() int64          { return f.dur }
@@ -67,7 +70,7 @@ func (f *fakeAV) Extract(t media.Track, start, dur, max int64, w io.Writer) (med
 	f.last = start
 	f.extract = append(f.extract, struct{ start, dur, max int64 }{start, dur, max})
 	n, err := w.Write(bytes.Repeat([]byte("a"), 1000))
-	return media.Window{BaseMs: start, EndMs: start + dur, Blocks: 10, Bytes: int64(n)}, err
+	return media.Window{BaseMs: start + f.baseOff, EndMs: start + dur, Blocks: 10, Bytes: int64(n)}, err
 }
 
 func (f *fakeAV) Transcribe(ctx context.Context, path, lang string) (Transcript, error) {

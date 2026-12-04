@@ -80,6 +80,7 @@ func newApp(dataDir string, set Settings, ha *HolyArrs, folders []Folder, out io
 			a.site = newSiteServer(ha, s, mk, a.logf, a.jobTimeout)
 		}
 	}
+	k.synced = a.recordSync
 	a.check = k.check // with no address no worker runs, so it is never called
 	return a, nil
 }
@@ -122,6 +123,75 @@ func (a *app) queueCheckTitles() {
 	}
 	a.st.CheckTitlesDone = a.set.CheckTitlesRaw
 	fmt.Fprintf(a.out, "check_titles: queued %d titles\n", len(a.set.CheckTitles))
+	a.saveLocked()
+}
+
+// recordSync remembers a subtitle row this plugin's sync created.
+func (a *app) recordSync(r SyncedRow) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.st.recordSync(r)
+	a.saveLocked()
+}
+
+// ours is the set of subtitle ids this plugin synced, now.
+func (a *app) ours() map[int64]bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.st.ours()
+}
+
+// queueRechecks queues a re-check of every subtitle this plugin synced, once
+// each time recheck_synced is switched on.
+func (a *app) queueRechecks() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.queueRechecksLocked()
+}
+
+// queueRechecksLocked starts the re-checks when recheck_synced was switched
+// on, and queues the next batch of them while the queue is under
+// recheckBatch; finish calls it again as jobs end. a.mu must be held.
+func (a *app) queueRechecksLocked() {
+	switch {
+	case !a.set.RecheckSynced:
+		if a.st.RecheckQueued || a.st.RecheckNext != 0 || a.st.RecheckEnd != 0 {
+			a.st.RecheckQueued, a.st.RecheckNext, a.st.RecheckEnd = false, 0, 0
+			a.saveLocked()
+		}
+		return
+	case !a.set.Sync:
+		if !a.st.RecheckQueued {
+			fmt.Fprintln(a.out, "recheck_synced: sync is off; nothing queued")
+		}
+		return
+	case !a.st.RecheckQueued:
+		a.st.RecheckQueued, a.st.RecheckNext, a.st.RecheckEnd = true, 0, len(a.st.Synced)
+	}
+	if a.st.RecheckNext >= a.st.RecheckEnd {
+		return
+	}
+	// A title already waiting for a check_titles run checks these rows too.
+	whole := map[int64]bool{}
+	for _, j := range a.st.Pending {
+		if j.wholeTitle() {
+			whole[j.TitleID] = true
+		}
+	}
+	n := 0
+	for ; a.st.RecheckNext < a.st.RecheckEnd && len(a.st.Pending) < recheckBatch; a.st.RecheckNext++ {
+		r := a.st.Synced[a.st.RecheckNext]
+		if whole[r.TitleID] {
+			continue
+		}
+		a.st.push(Job{TitleID: r.TitleID, FileID: r.FileID, Path: r.Path, Manual: true, Again: true})
+		n++
+	}
+	if left := a.st.RecheckEnd - a.st.RecheckNext; left > 0 {
+		fmt.Fprintf(a.out, "recheck_synced: queued %d subtitles this plugin synced, %d more as the queue empties\n", n, left)
+	} else {
+		fmt.Fprintf(a.out, "recheck_synced: queued %d subtitles this plugin synced\n", n)
+	}
 	a.saveLocked()
 }
 
@@ -193,6 +263,7 @@ func (a *app) finish(j Job, stopped bool, retries []Job) {
 		return
 	}
 	a.st.done(j)
+	a.queueRechecksLocked()
 	for _, r := range retries {
 		r.Tries = j.Tries + 1
 		if r.Tries > maxRetries || r.Tries > len(a.retryWaits) {
@@ -259,7 +330,7 @@ func stoppedByLimit(ctx context.Context, err error) bool {
 
 // retryOf is the job that tries c again by itself.
 func retryOf(j Job, c Candidate) Job {
-	return Job{EventID: j.EventID, TitleID: j.TitleID, Kind: j.Kind, FileID: c.FileID, Path: c.SubRel, Manual: j.Manual, Tries: j.Tries}
+	return Job{EventID: j.EventID, TitleID: j.TitleID, Kind: j.Kind, FileID: c.FileID, Path: c.SubRel, Manual: j.Manual, Tries: j.Tries, Again: j.Again}
 }
 
 // runJob picks, locates and checks the subtitles of one job. It returns the
@@ -276,12 +347,12 @@ func (a *app) runJob(ctx context.Context, j Job) (retry []Job) {
 	var cands []Candidate
 	if j.wholeTitle() {
 		var skipped []string
-		cands, skipped = pickForTitle(files, a.set)
+		cands, skipped = pickForTitle(files, a.set, a.ours())
 		for _, s := range skipped {
 			a.logf("%s: %s", j, s)
 		}
 	} else {
-		c, err := pickForEvent(files, j, a.set)
+		c, err := pickForEvent(files, j, a.set, a.ours())
 		if err != nil {
 			a.logf("%s: %v", j, err)
 			return
@@ -316,6 +387,7 @@ func (a *app) run(ctx context.Context, r io.Reader) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.queueCheckTitles()
+	a.queueRechecks()
 	var wg sync.WaitGroup
 	workers := a.set.Jobs
 	if a.set.ASRURL == "" || !a.set.Sync {

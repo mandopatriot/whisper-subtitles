@@ -39,8 +39,9 @@ func TestManifest(t *testing.T) {
 			Events  []string `json:"events"`
 		} `json:"access"`
 		Settings []struct {
-			Key, Type string
-			Default   json.RawMessage
+			Label, Help string
+			Key, Type   string
+			Default     json.RawMessage
 		} `json:"settings"`
 		LongDescription string   `json:"long_description"`
 		HowItWorks      []string `json:"how_it_works"`
@@ -49,7 +50,7 @@ func TestManifest(t *testing.T) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != "whisper-subtitles" || m.Name != "Whisper Subtitles" || m.Licence != "AGPL-3.0" || m.MinAppVersion != "1.3.23" || m.Version != "1.1.0" {
+	if m.ID != "whisper-subtitles" || m.Name != "Whisper Subtitles" || m.Licence != "AGPL-3.0" || m.MinAppVersion != "1.3.23" || m.Version != "1.2.0" {
 		t.Errorf("id/name/licence/min_app_version/version = %q %q %q %q %q", m.ID, m.Name, m.Licence, m.MinAppVersion, m.Version)
 	}
 	if m.SupportURL != "https://github.com/mandopatriot/whisper-subtitles/issues" {
@@ -102,9 +103,16 @@ func TestManifest(t *testing.T) {
 		{"job_timeout_minutes", "number", strconv.Itoa(defJobTimeoutMinutes)},
 		{"check_titles", "text", `""`},
 		{"check_only", "toggle", `"false"`},
+		{"recheck_synced", "toggle", strconv.Quote(strconv.FormatBool(defRecheckSynced))},
 	}
 	if len(m.Settings) != len(want) {
 		t.Fatalf("%d settings, want %d", len(m.Settings), len(want))
+	}
+	for _, s := range m.Settings {
+		// check.py's limits for a setting's label and help.
+		if utf8.RuneCountInString(s.Label) > 48 || utf8.RuneCountInString(s.Help) > 160 {
+			t.Errorf("setting %s: label %d or help %d characters, over 48 or 160", s.Key, utf8.RuneCountInString(s.Label), utf8.RuneCountInString(s.Help))
+		}
 	}
 	for i, w := range want {
 		s := m.Settings[i]

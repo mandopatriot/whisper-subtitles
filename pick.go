@@ -18,6 +18,8 @@ type Candidate struct {
 	Language   string // HolyArrs code, such as en or pt-BR
 	Format     string // srt, vtt, ass or ssa
 	Score      *int
+	// Again: this plugin synced it before, and it is checked once more.
+	Again bool
 }
 
 func (c Candidate) String() string {
@@ -34,8 +36,9 @@ var retimeFormats = map[string]bool{"srt": true, "vtt": true, "ass": true, "ssa"
 var errRule = errors.New("left alone")
 
 // checkRow applies the rules of plan (2)-5 to one row. kind is movie or
-// episode; manual runs (check_titles) skip only the score rule.
-func checkRow(r SubRow, kind string, set Settings, manual bool) error {
+// episode; manual runs (check_titles) skip only the score rule. ours are the
+// rows this plugin synced: with recheck_synced on, they may be checked again.
+func checkRow(r SubRow, kind string, set Settings, manual bool, ours map[int64]bool) error {
 	rule := func(f string, a ...any) error { return fmt.Errorf("%w: %s", errRule, fmt.Sprintf(f, a...)) }
 	switch {
 	case r.Place != "beside":
@@ -48,7 +51,10 @@ func checkRow(r SubRow, kind string, set Settings, manual bool) error {
 		// HolyArrs's Sync accepts any beside file, but a file HolyArrs did not
 		// save is the owner's; it is never changed here.
 		return rule("HolyArrs did not save it (origin %s)", r.Origin)
-	case len(r.Sync) > 0:
+	case len(r.Sync) > 0 && !(set.RecheckSynced && ours[r.ID]):
+		if ours[r.ID] {
+			return rule("this plugin already synced it (turn on Check subtitles this plugin synced again to check it once more)")
+		}
 		return rule("its timing was already changed once")
 	case r.Made != nil && *r.Made == madeTranscribed:
 		// Written from this video's own audio: its timing already is the
@@ -77,11 +83,11 @@ func format(p string) string {
 
 func candidate(f FileView, r SubRow) Candidate {
 	return Candidate{SubtitleID: r.ID, FileID: f.FileID, VideoRel: f.RelativePath, SubRel: *r.RelativePath,
-		Language: r.Language, Format: format(*r.RelativePath), Score: r.Score}
+		Language: r.Language, Format: format(*r.RelativePath), Score: r.Score, Again: len(r.Sync) > 0}
 }
 
 // pickForEvent finds the subtitle an event (or a retry) names and checks it.
-func pickForEvent(files []FileView, j Job, set Settings) (Candidate, error) {
+func pickForEvent(files []FileView, j Job, set Settings, ours map[int64]bool) (Candidate, error) {
 	for _, f := range files {
 		if f.FileID != j.FileID {
 			continue
@@ -93,7 +99,7 @@ func pickForEvent(files []FileView, j Job, set Settings) (Candidate, error) {
 			if r.RelativePath == nil || *r.RelativePath != j.Path || r.State != "present" {
 				continue
 			}
-			if err := checkRow(r, j.Kind, set, j.Manual); err != nil {
+			if err := checkRow(r, j.Kind, set, j.Manual, ours); err != nil {
 				return Candidate{}, err
 			}
 			return candidate(f, r), nil
@@ -106,7 +112,7 @@ func pickForEvent(files []FileView, j Job, set Settings) (Candidate, error) {
 // pickForTitle lists every subtitle of a title that passes the rules, for a
 // check_titles run. skipped has one line for each beside subtitle left alone;
 // rows that are not files (wishes, tracks inside the video) are not listed.
-func pickForTitle(files []FileView, set Settings) (picked []Candidate, skipped []string) {
+func pickForTitle(files []FileView, set Settings, ours map[int64]bool) (picked []Candidate, skipped []string) {
 	for _, f := range files {
 		for _, r := range f.Subtitles {
 			if r.Place != "beside" || r.State != "present" {
@@ -116,7 +122,7 @@ func pickForTitle(files []FileView, set Settings) (picked []Candidate, skipped [
 				skipped = append(skipped, fmt.Sprintf("subtitle %d: file %d has no video path", r.ID, f.FileID))
 				continue
 			}
-			if err := checkRow(r, "", set, true); err != nil {
+			if err := checkRow(r, "", set, true, ours); err != nil {
 				skipped = append(skipped, fmt.Sprintf("subtitle %d: %v", r.ID, err))
 				continue
 			}

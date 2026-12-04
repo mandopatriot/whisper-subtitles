@@ -28,6 +28,8 @@ type Job struct {
 	// it may run again.
 	Tries     int   `json:"tries,omitempty"`
 	NotBefore int64 `json:"not_before_ms,omitempty"`
+	// Again is a re-check of a subtitle this plugin synced (recheck_synced).
+	Again bool `json:"again,omitempty"`
 }
 
 // wholeTitle says whether j checks every subtitle of a title.
@@ -38,6 +40,8 @@ func (j Job) String() string {
 	switch {
 	case j.wholeTitle():
 		s = fmt.Sprintf("title %d (check_titles)", j.TitleID)
+	case j.Again:
+		s = fmt.Sprintf("title %d, file %d, %s (re-check)", j.TitleID, j.FileID, j.Path)
 	case j.Manual:
 		s = fmt.Sprintf("title %d, file %d, %s (check_titles)", j.TitleID, j.FileID, j.Path)
 	default:
@@ -57,6 +61,51 @@ type State struct {
 	CheckTitlesDone string `json:"check_titles_done,omitempty"`
 	// Pending are queued jobs not finished yet, oldest first.
 	Pending []Job `json:"pending,omitempty"`
+	// Synced are the subtitle rows this plugin's syncs created, oldest
+	// first, at most maxSynced: HolyArrs records a plugin's sync like a
+	// person's, so only this list tells them apart.
+	Synced []SyncedRow `json:"synced,omitempty"`
+	// RecheckQueued is set when recheck_synced was switched on and its
+	// re-checks started, and cleared when it is off again. They are queued
+	// in batches (recheckBatch): Synced[RecheckNext:RecheckEnd] are still to
+	// queue. RecheckEnd is where the list ended when it was switched on, so
+	// rows the re-checks themselves create are not checked again.
+	RecheckQueued bool `json:"recheck_queued,omitempty"`
+	RecheckNext   int  `json:"recheck_next,omitempty"`
+	RecheckEnd    int  `json:"recheck_end,omitempty"`
+}
+
+// recheckBatch is how full the queue may get with re-checks: half of it, so
+// events still have room.
+const recheckBatch = maxPending / 2
+
+// maxSynced is how many synced subtitles are remembered.
+const maxSynced = 5000
+
+// SyncedRow is a subtitle row a sync by this plugin created.
+type SyncedRow struct {
+	SubtitleID int64  `json:"subtitle_id"`
+	TitleID    int64  `json:"title_id"`
+	FileID     int64  `json:"file_id"`
+	Path       string `json:"path"`
+}
+
+// recordSync remembers r, dropping the oldest past maxSynced.
+func (s *State) recordSync(r SyncedRow) {
+	s.Synced = append(s.Synced, r)
+	if n := len(s.Synced) - maxSynced; n > 0 {
+		s.Synced = append([]SyncedRow(nil), s.Synced[n:]...)
+		s.RecheckNext, s.RecheckEnd = max(s.RecheckNext-n, 0), max(s.RecheckEnd-n, 0)
+	}
+}
+
+// ours is the set of subtitle ids this plugin synced.
+func (s State) ours() map[int64]bool {
+	m := make(map[int64]bool, len(s.Synced))
+	for _, r := range s.Synced {
+		m[r.SubtitleID] = true
+	}
+	return m
 }
 
 const stateFile = "state.json"
