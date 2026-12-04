@@ -67,14 +67,23 @@ When three or more pieces in a row agree on one shift and three or more on
 another, the plugin sends HolyArrs a break where the shift changes. One
 piece that disagrees with its neighbours never makes a break, and two
 shifts closer than the minimum (0.3 seconds with word timings, 1 second with
-phrase timings) count as one.
+phrase timings) count as one. Where only two pieces in a row heard enough,
+because the pieces around them were quiet, the plugin listens to an extra
+piece in that stretch: if it agrees, it is the third; if it hears another
+shift, or no extra piece hears enough, the subtitle is left alone. A
+stretch that two or more of its own pieces contradict is never given a
+shift they don't hear; the subtitle is left alone instead.
 
 To find where the shift changes, it listens to more pieces between the two,
-halving the stretch each time, until one piece has heard the whole stretch
+halving the stretch each time, until the pieces have heard the whole stretch
 between the last line heard at one shift and the first heard at the next.
-Where the video has a scene the subtitle lacks, the break goes in the widest
-gap between the lines there. Where the subtitle has a scene the video lacks,
-HolyArrs leaves out its lines, so the break goes right after them. A line
+When a piece in the middle hears nothing new, the next one listens to the
+widest stretch not heard yet. Where the video has a scene the subtitle
+lacks, the break goes in the widest gap between the lines there. Where the
+subtitle has a scene the video lacks, HolyArrs leaves out its lines, so the
+break goes right after them. Either way, lines that are only sound notes,
+such as (SIGHS) or [door slams], just before the break move with the part
+they lead into, unless that would leave out a line heard in the audio. A line
 the plugin heard in the audio is never left out or moved by the wrong shift:
 if every place would do that, or a piece in between hears three or more
 lines agreeing on a third shift, the subtitle is left alone. A line Whisper didn't

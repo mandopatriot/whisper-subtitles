@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	"whisper-subtitles/media"
 )
@@ -19,18 +20,24 @@ import (
 // A part counts only when breakMinWindows windows in a row agree on its
 // shift, so one noisy window never makes a break, and two parts are one
 // unless their shifts differ by the minimum shift (300 ms with word
-// timings, 1000 ms with phrases), the same rule as for one offset.
+// timings, 1000 ms with phrases), the same rule as for one offset. Two
+// windows in a row that agree, where the windows around them heard too few
+// lines, are a part only once an extra window in that stretch agrees too:
+// it is the third. Any stretch that two or more of its own windows contradict
+// is left alone rather than given a shift they don't hear.
 //
 // Where the shift changes is then found with probe windows between the two
-// parts, halving the stretch each time, until one window has heard all the
-// audio between the last line heard at one shift and the first heard at the
-// next. The lines in between were then not said, or not made out, and the
+// parts, halving the stretch each time (or, when the middle was heard and
+// told nothing new, hearing the widest stretch no window has), until the
+// windows have heard all the audio between the last line heard at one shift
+// and the first heard at the next. The lines in between were then not said, or not made out, and the
 // break goes in the widest gap between them. HolyArrs moves each line with the break its start falls in, and
 // where the shift shrinks it leaves out the lines that would land on the
 // part after: no line heard in the audio may be among them.
 const (
 	breakMinWindows = 3 // windows in a row agreeing on a part's shift
 	breakMaxProbes  = 5 // probe windows to find one break
+	confirmMaxTries = 3 // extra windows to find a short part's third
 	// A line no anchor settled is said at a shift when saidMinShare of its
 	// words are in a segment heard there, starting at most saidSlackMs after.
 	saidMinShare   = 0.5
@@ -43,18 +50,20 @@ const (
 
 // fitSegment is a part of the video heard at one shift: windows FirstWin to
 // LastWin, at OffsetMs (rounded to 10 ms; 0 when under the minimum shift).
-// raw is the shift as measured, which lines are told apart by.
+// raw is the shift as measured, which lines are told apart by. A short part
+// has only two windows and needs a third, heard by confirmParts.
 type fitSegment struct {
 	FirstWin, LastWin int
 	OffsetMs          int64
 	raw               float64
 	wins              []int
+	short             bool
 }
 
 // segmentize splits the usable windows (those with fitMinAnchors or more
-// anchors) into parts heard at one shift each, in order. Runs of fewer than
-// breakMinWindows windows are noise and left out; the runs around one are
-// joined again when they agree. Neighbouring parts whose shifts differ by
+// anchors) into parts heard at one shift each, in order. A run of one window
+// is noise and left out; the runs around one are joined again when they
+// agree. A run of two, after that, is a short part. Neighbouring parts whose shifts differ by
 // less than minShift, or that both round to 0, are one part. It returns one
 // part or none when the video has no breaks.
 func segmentize(anchors []anchor, nWins int, minShift int64) []fitSegment {
@@ -96,19 +105,20 @@ func segmentize(anchors []anchor, nWins int, minShift int64) []fitSegment {
 			i++
 		}
 	}
-	// Leave out the shortest run under breakMinWindows, join what agrees
-	// around it, and again until every run is long enough.
+	// Leave out each run of one window, join what agrees around it, and
+	// again until none is left.
 	for {
-		short := -1
+		one := -1
 		for i, r := range runs {
-			if len(r) < breakMinWindows && (short < 0 || len(r) < len(runs[short])) {
-				short = i
+			if len(r) < breakMinWindows-1 {
+				one = i
+				break
 			}
 		}
-		if short < 0 {
+		if one < 0 {
 			break
 		}
-		runs = append(runs[:short], runs[short+1:]...)
+		runs = append(runs[:one], runs[one+1:]...)
 		join()
 	}
 	segs := make([]fitSegment, 0, len(runs))
@@ -131,6 +141,7 @@ func segmentize(anchors []anchor, nWins int, minShift int64) []fitSegment {
 			}
 		}
 		g.raw = median(ds)
+		g.short = len(g.wins) < breakMinWindows
 		g.OffsetMs = int64(math.Round(g.raw/10) * 10)
 		if abs64(g.OffsetMs) < minShift {
 			g.OffsetMs = 0
@@ -210,6 +221,9 @@ func fitWithBreaks(r FitResult, segs []fitSegment, anchors []anchor, cands []cue
 	case abs64(segs[0].OffsetMs) > fitMaxOffsetMs:
 		return fail("the shift at the start, %d ms, is over HolyArrs's %d ms limit", segs[0].OffsetMs, fitMaxOffsetMs)
 	}
+	if w, n := contradicted(segs, anchors); n >= 2 {
+		return fail("%d windows in %s heard lines at none of the shifts there; it is not given a shift they don't hear", n, w)
+	}
 	for i := 1; i < len(segs); i++ {
 		if d := segs[i].OffsetMs - segs[i-1].OffsetMs; abs64(d) > fitMaxOffsetMs {
 			return fail("the jump of %d ms at window %d is over HolyArrs's %d ms limit", d, segs[i].FirstWin+1, fitMaxOffsetMs)
@@ -221,6 +235,133 @@ func fitWithBreaks(r FitResult, segs []fitSegment, anchors []anchor, cands []cue
 	r.Sync = true
 	r.Reason = fmt.Sprintf("every rule holds, with %d breaks to place", len(segs)-1)
 	return r
+}
+
+// contradicted finds the stretch of the video that the most usable windows
+// outside every part contradict, and how many do. A window before the first
+// part, after the last or among a part's own windows contradicts it when its
+// median is over fitInlierTolMs from the part's shift; one between two parts
+// when it is at neither. It names the stretch for the log.
+func contradicted(segs []fitSegment, anchors []anchor) (string, int) {
+	per := map[int][]float64{}
+	for _, a := range anchors {
+		per[a.window] = append(per[a.window], a.d)
+	}
+	in := map[int]bool{}
+	for _, g := range segs {
+		for _, w := range g.wins {
+			in[w] = true
+		}
+	}
+	type stretch struct{ part, gap int } // gap 1: between part and part+1
+	count := map[stretch]int{}
+	for w, ds := range per {
+		if len(ds) < fitMinAnchors || in[w] {
+			continue
+		}
+		m := median(ds)
+		st := stretch{part: len(segs) - 1}
+		for i, g := range segs {
+			if w <= g.LastWin {
+				st = stretch{part: i}
+				if i > 0 && w < g.FirstWin {
+					st = stretch{part: i - 1, gap: 1}
+				}
+				break
+			}
+		}
+		g := segs[st.part]
+		if st.gap == 1 {
+			if side(m, g.raw, segs[st.part+1].raw) >= 0 {
+				continue
+			}
+		} else if math.Abs(m-g.raw) <= fitInlierTolMs {
+			continue
+		}
+		count[st]++
+	}
+	var worst stretch
+	n := 0
+	for st, c := range count {
+		if c > n || c == n && (st.part < worst.part || st.part == worst.part && st.gap < worst.gap) {
+			worst, n = st, c
+		}
+	}
+	if n == 0 {
+		return "", 0
+	}
+	if worst.gap == 1 {
+		return fmt.Sprintf("the stretch between the parts at %+d ms and %+d ms", segs[worst.part].OffsetMs, segs[worst.part+1].OffsetMs), n
+	}
+	return fmt.Sprintf("the stretch of the part at %+d ms", segs[worst.part].OffsetMs), n
+}
+
+// confirmParts hears, for each short part of r, extra windows in its
+// stretch (between the parts around it) until one hears fitMinAnchors lines:
+// at the part's shift it is the part's third window; at another shift, or
+// with no extra window hearing enough, the subtitle is left alone.
+func (k *checker) confirmParts(ctx context.Context, who string, v video, t media.Track, lang, subLang string, durMs int64, wins []WindowText, r FitResult) error {
+	segs := r.Segments
+	for i, g := range segs {
+		if !g.short {
+			continue
+		}
+		lo, hi := 0, len(wins)-1
+		if i > 0 {
+			lo = segs[i-1].LastWin + 1
+		}
+		if i < len(segs)-1 {
+			hi = segs[i+1].FirstWin - 1
+		}
+		// Halfway between each two windows in the stretch, nearest the
+		// part's own windows first.
+		var starts []int64
+		for w := lo; w < hi; w++ {
+			starts = append(starts, (wins[w].BaseMs+wins[w+1].BaseMs)/2)
+		}
+		center := (wins[g.FirstWin].BaseMs + wins[g.LastWin].BaseMs) / 2
+		sort.SliceStable(starts, func(a, b int) bool { return abs64(starts[a]-center) < abs64(starts[b]-center) })
+		pair := fmt.Sprintf("windows %d and %d", g.wins[0]+1, g.wins[1]+1)
+		tries, backed := 0, false
+		for _, st := range starts {
+			if tries == confirmMaxTries {
+				break
+			}
+			tries++
+			name := fmt.Sprintf("%s, part %d, extra window %d at %s", who, i+1, tries, srtStamp(st))
+			w := k.window(ctx, name, v, t, st, durMs, lang)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if errors.Is(w.Err, errASRTimeout) {
+				return w.Err
+			}
+			if n, first := lostWindows([]WindowText{w}); n > 0 {
+				return fmt.Errorf("%w: an extra window was lost to the connection (%v)", errCutOff, first)
+			}
+			var ds []float64
+			if w.Err == nil && heardIn(w, subLang) {
+				for _, a := range anchorsFor(r.cands, []WindowText{w}, []bool{true}, 1, r.words) {
+					ds = append(ds, a.d)
+				}
+			}
+			if len(ds) < fitMinAnchors {
+				k.logf("%s: heard %d lines, too few", name, len(ds))
+				continue
+			}
+			m := median(ds)
+			k.logf("%s: heard %d lines, %+d ms between them (%s: %+d ms)", name, len(ds), int64(math.Round(m/10)*10), pair, g.OffsetMs)
+			if math.Abs(m-g.raw) > fitInlierTolMs {
+				return fmt.Errorf("%w: %s heard lines at %+d ms, but an extra window in that stretch heard them at %+d ms", errRule, pair, g.OffsetMs, int64(math.Round(m/10)*10))
+			}
+			backed = true
+			break
+		}
+		if !backed {
+			return fmt.Errorf("%w: only %s heard lines at %+d ms, and %d extra windows there heard too few to back them", errRule, pair, g.OffsetMs, tries)
+		}
+	}
+	return nil
 }
 
 // side tells which of two shifts a line was heard at: 0 for a, 1 for b, -1
@@ -297,6 +438,26 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 			}
 			return false
 		}
+		// unheard gives the widest stretch of from to to that no window
+		// has heard, or ok false when they heard all of it between them.
+		unheard := func(from, to float64) (lo, hi float64, ok bool) {
+			spans := append([][2]float64(nil), heardSpans...)
+			sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
+			at := from
+			for _, h := range spans {
+				if h[0] > at && min(h[0], to)-at > hi-lo {
+					lo, hi = at, min(h[0], to)
+				}
+				at = max(at, h[1])
+				if at >= to {
+					break
+				}
+			}
+			if at < to && to-at > hi-lo {
+				lo, hi = at, to
+			}
+			return lo, hi, hi > lo
+		}
 		var lastA, firstB *mark
 		bracket := func() error {
 			lastA, firstB = nil, nil
@@ -320,13 +481,22 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 		if err := bracket(); err != nil {
 			return nil, err
 		}
-		empty := 0
+		probed := map[int64]bool{}
 		for probe := 1; !covered(lastA.at, firstB.at); probe++ {
-			if probe > breakMaxProbes || empty >= 2 {
+			if probe > breakMaxProbes {
 				return nil, rule("break %d: after %d probe windows, the shift still changes somewhere in %s to %s", s, probe-1, srtStamp(int64(lastA.at)), srtStamp(int64(firstB.at)))
 			}
-			start := int64((lastA.at+firstB.at)/2) - durMs/2
-			start = max(start, int64(lastA.at))
+			start := max(int64((lastA.at+firstB.at)/2)-durMs/2, int64(lastA.at))
+			if probed[start] {
+				// The middle was heard and told nothing new: hear the
+				// widest stretch not heard yet, unless none is left.
+				glo, ghi, open := unheard(lastA.at, firstB.at)
+				if !open {
+					break
+				}
+				start = max(int64((glo+ghi)/2)-durMs/2, int64(lastA.at))
+			}
+			probed[start] = true
 			name := fmt.Sprintf("%s, break %d, probe %d at %s", who, s, probe, srtStamp(start))
 			w := k.window(ctx, name, v, t, start, durMs, lang)
 			if err := ctx.Err(); err != nil {
@@ -350,8 +520,7 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 			case n > 0:
 				return nil, rule("break %d: the probe at %s heard %d lines at a third shift, %+d ms", s, srtStamp(start), n, at)
 			case na+nb == 0:
-				empty++
-				continue
+				continue // what it heard is heard; the next goes elsewhere
 			}
 			if err := bracket(); err != nil {
 				return nil, err
@@ -536,7 +705,8 @@ func heardIn(w WindowText, subLang string) bool {
 // a scene the video lacks, never said, and HolyArrs leaves out the lines just
 // before the break: it goes at the latest place, so those are the unsaid
 // lines, unless that would leave out a line heard at offA (heardA); then the
-// latest place that doesn't.
+// latest place that doesn't. Either way, lines of sound notes alone just
+// before it go with the part after.
 func cutBetween(cues []Cue, last, first int, offA, offB int64, heardA map[int]bool) (int64, bool) {
 	var ms []int
 	for m := first; m > last; m-- {
@@ -552,17 +722,34 @@ func cutBetween(cues []Cue, last, first int, offA, offB int64, heardA map[int]bo
 			return ms[i] < ms[j]
 		})
 	}
-	for _, m := range ms {
+	keeps := func(m int) bool {
 		gone, _ := dropsFor(cues, []SyncBreak{{0, offA}, {cues[m].StartMs, offB}})
-		ok := true
 		for c := range heardA {
-			ok = ok && !gone[c]
+			if gone[c] {
+				return false
+			}
 		}
-		if ok {
-			return cues[m].StartMs, true
+		return true
+	}
+	for _, m := range ms {
+		if ok := keeps(m); !ok {
+			continue
 		}
+		// Lines of sound notes alone just before the break, which no one
+		// says, move with the part they lead into when that keeps every
+		// heard line.
+		for m-1 > last && soundOnly(cues[m-1].Text) && keeps(m-1) {
+			m--
+		}
+		return cues[m].StartMs, true
 	}
 	return 0, false
+}
+
+// soundOnly says whether a line holds only hearing-impaired notes, such as
+// (CHUCKLES), [door slams] or ♪, and no words anyone says.
+func soundOnly(text string) bool {
+	return len(tokenList(text)) == 0 && strings.ContainsAny(text, "([♪")
 }
 
 // segmentAt is the index in plan (rising FromMS, the first at 0) of the break

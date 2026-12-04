@@ -79,7 +79,9 @@ func TestSegmentize(t *testing.T) {
 		{"six and six", []float64{2000, 2000, 2000, 2000, 2000, 2000, 6500, 6500, 6500, 6500, 6500, 6500}, 1000, []int64{2000, 6500}},
 		{"one noisy window in the first part", []float64{2000, 2000, 9000, 2000, 2000, 2000, 6500, 6500, 6500, 6500, 6500, 6500}, 1000, []int64{2000, 6500}},
 		{"one noisy window is never a part", []float64{2000, 2000, 2000, 2000, 2000, -7000, 2000, 2000, 2000, 2000, 2000, 2000}, 1000, []int64{2000}},
-		{"two windows are never a part", []float64{2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 6500, 6500}, 1000, []int64{2000}},
+		{"two windows are a short part", []float64{2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 6500, 6500}, 1000, []int64{2000, 6500}},
+		{"with quiet windows between", []float64{0, nan, 0, nan, 6000, 6000, nan, 6000, -3000, -3000, -3000, nan}, 300, []int64{0, 6000, -3000}},
+		{"two in the middle", []float64{2000, 2000, 2000, 2000, 9000, 9000, 2000, 2000, 2000, 2000, 2000, 2000}, 1000, []int64{2000, 9000, 2000}},
 		{"windows without lines are skipped", []float64{2000, nan, 2000, 2000, nan, 6500, 6500, nan, 6500, 6500, 6500, 6500}, 1000, []int64{2000, 6500}},
 		{"three parts", []float64{0, 0, 0, 0, 4500, 4500, 4500, 4500, -500, -500, -500, -500}, 300, []int64{0, 4500, -500}},
 		{"a jump under the phrase minimum is no break", []float64{2000, 2000, 2000, 2000, 2000, 2000, 2700, 2700, 2700, 2700, 2700, 2700}, 1000, []int64{2350}},
@@ -87,9 +89,14 @@ func TestSegmentize(t *testing.T) {
 		{"shifts under the minimum are 0", []float64{200, 200, 200, 200, 200, 200, 5200, 5200, 5200, 5200, 5200, 5200}, 300, []int64{0, 5200}},
 		{"both under the minimum: one part at 0", []float64{250, 250, 250, 250, 250, 250, -250, -250, -250, -250, -250, -250}, 300, []int64{0}},
 	} {
-		got := offsetsOf(segmentize(anchorsAt(c.shifts...), len(c.shifts), c.minShift))
-		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+		segs := segmentize(anchorsAt(c.shifts...), len(c.shifts), c.minShift)
+		if got := offsetsOf(segs); fmt.Sprint(got) != fmt.Sprint(c.want) {
 			t.Errorf("%s: parts %v, want %v", c.name, got, c.want)
+		}
+		for _, g := range segs {
+			if g.short != (len(g.wins) == 2) || len(g.wins) < 2 {
+				t.Errorf("%s: part %+v", c.name, g)
+			}
 		}
 	}
 }
@@ -133,6 +140,44 @@ func TestFitNoisyWindowIsNoBreak(t *testing.T) {
 	r := fitSubtitle(cues, "en", wins)
 	if !r.Sync || len(r.Segments) > 1 || abs64(r.OffsetMs-2000) > 150 {
 		t.Fatalf("%s", r)
+	}
+}
+
+// Two windows that agree with neither part around them, or with each
+// other, are a stretch given a shift they don't hear: left alone.
+func TestFitContradictedStretch(t *testing.T) {
+	cues := film(43, filmMs)
+	wins := hear(cues, filmMs, 1, 2000, "en", 43)
+	later := hear(cues, filmMs, 1, 6500, "en", 43)
+	copy(wins[7:], later[7:])
+	wins[1] = hear(cues, filmMs, 1, 9000, "en", 43)[1]
+	wins[4] = hear(cues, filmMs, 1, -5000, "en", 43)[4]
+	r := fitSubtitle(cues, "en", wins)
+	if r.Sync || !strings.Contains(r.Reason, "2 windows in the stretch of the part at +2000 ms heard lines at none of the shifts") {
+		t.Fatalf("%s", r)
+	}
+	// One such window is noise, as before.
+	wins[4] = wins[3]
+	if r := fitSubtitle(cues, "en", wins); !r.Sync || len(r.Segments) != 2 {
+		t.Fatalf("one: %s", r)
+	}
+
+	nan := math.NaN()
+	for _, c := range []struct {
+		name   string
+		shifts []float64
+		n      int
+	}{
+		{"before the first part", []float64{9000, nan, -4000, 2000, 2000, 2000, 6500, 6500, 6500, 6500, 6500, 6500}, 2},
+		{"between two parts, at neither", []float64{2000, 2000, 2000, 2000, 20000, -9000, 6500, 6500, 6500, 6500, 6500, 6500}, 2},
+		{"one at the next part's shift, among a part's windows", []float64{2000, 2000, 2000, 2000, 6500, 2000, 6500, 6500, 6500, 6500, 6500, 6500}, 1},
+		{"after the last part", []float64{2000, 2000, 2000, 6500, 6500, 6500, 6500, 6500, 6500, 6500, -900, 30000}, 2},
+	} {
+		as := anchorsAt(c.shifts...)
+		segs := segmentize(as, len(c.shifts), 1000)
+		if _, n := contradicted(segs, as); n != c.n {
+			t.Errorf("%s: %d contradict (parts %v), want %d", c.name, n, offsetsOf(segs), c.n)
+		}
 	}
 }
 
@@ -231,6 +276,83 @@ func TestCheckTwoBreaks(t *testing.T) {
 	}
 }
 
+// windowSpan says whether ms falls in one of the usual windows i.
+func windowSpan(ms int64, is ...int) bool {
+	st := media.WindowStarts(filmMs)
+	for _, i := range is {
+		if ms >= st[i] && ms < st[i]+media.WindowMs {
+			return true
+		}
+	}
+	return false
+}
+
+// A first part only two windows heard, with quiet windows around them, as
+// in a real episode: an extra window between them is the third, and both
+// breaks are sent. An extra window at another shift, or none hearing
+// enough, leaves the subtitle alone.
+func TestCheckShortPart(t *testing.T) {
+	st := media.WindowStarts(filmMs)
+	cues := film(67, filmMs)
+	a, b := 0, 0
+	for i, c := range cues {
+		if a == 0 && c.StartMs > st[3]+media.WindowMs+30_000 {
+			a = i
+		}
+		if b == 0 && c.StartMs > st[7]+media.WindowMs+30_000 {
+			b = i
+		}
+	}
+	sceneGap(cues, a, 3000)
+	sceneGap(cues, b, 3000)
+	two := func(early func(int64) (float64, bool)) func(int64) (float64, bool) {
+		return func(ms int64) (float64, bool) {
+			switch {
+			case ms < cues[a].StartMs:
+				return early(ms)
+			case ms < cues[b].StartMs:
+				return float64(ms) + 6000, true
+			}
+			return float64(ms) - 3000, true
+		}
+	}
+	// Windows 1 and 3 hear a line or two, too few to count.
+	quiet := func(ms int64) (float64, bool) { return float64(ms), !windowSpan(ms, 1, 3) || ms/1000%40 < 3 }
+	r := breakRig(t, cues, two(quiet), true, 67)
+	if err := r.run(); err != nil {
+		t.Fatalf("%v\n%s", err, r.log)
+	}
+	f := r.syncBody(t)
+	if f.OffsetMS != 0 || len(f.Breaks) != 2 || f.Breaks[0].FromMS != cues[a].StartMs || f.Breaks[1].FromMS != cues[b].StartMs {
+		t.Fatalf("sent %s, want breaks at %d and %d\n%s", f, cues[a].StartMs, cues[b].StartMs, r.log)
+	}
+	if !strings.Contains(r.log.String(), "part 1, extra window 1 at") {
+		t.Errorf("log %s", r.log)
+	}
+
+	// Where the extra window listens, the video is heard 20 s off.
+	extra := (st[0] + st[1]) / 2
+	off := func(ms int64) (float64, bool) {
+		if ms >= extra-20_000 && ms < extra+media.WindowMs {
+			return float64(ms) + 20000, true
+		}
+		return quiet(ms)
+	}
+	r = breakRig(t, cues, two(off), true, 67)
+	if err := r.run(); !errors.Is(err, errRule) || !strings.Contains(err.Error(), "but an extra window in that stretch heard them at +200") {
+		t.Errorf("off: %v\n%s", err, r.log)
+	}
+	r.noSync(t)
+
+	// Only windows 0 and 2 hear anything before the first break.
+	only := func(ms int64) (float64, bool) { return float64(ms), windowSpan(ms, 0, 2) }
+	r = breakRig(t, cues, two(only), true, 67)
+	if err := r.run(); !errors.Is(err, errRule) || !strings.Contains(err.Error(), "3 extra windows there heard too few") {
+		t.Errorf("quiet: %v\n%s", err, r.log)
+	}
+	r.noSync(t)
+}
+
 // A probe heard at a third shift leaves the subtitle alone; a probe lost to
 // the connection is a cut-off check, tried again later.
 func TestCheckBreakProbeRefusals(t *testing.T) {
@@ -326,5 +448,38 @@ func TestCutBetween(t *testing.T) {
 	}
 	if _, ok := cutBetween(cues, 1, 2, 0, -9000, map[int]bool{1: true}); ok {
 		t.Error("no place that keeps the heard line")
+	}
+
+	// Sound notes just before the break go with the part after.
+	cues = []Cue{sec(0, 2), sec(3, 5), sec(12, 14), sec(15, 17), sec(18, 19), sec(26, 28)}
+	cues[2].Text, cues[3].Text, cues[4].Text = "(CHUCKLES)", "<i>[sighs]</i>", "So, how long have you known?"
+	if from, ok := cutBetween(cues, 0, 4, 0, -9000, nil); !ok || from != 12000 {
+		t.Errorf("shrinking over sound notes: %d %v", from, ok)
+	}
+	// ...but not when the heard line at 0:03 would then be left out: at
+	// 0:12 it would, at 0:15 it wouldn't.
+	if from, ok := cutBetween(cues, 1, 4, 0, -9000, map[int]bool{1: true}); !ok || from != 15000 {
+		t.Errorf("shrinking, keeping a heard line: %d %v", from, ok)
+	}
+	// Growing: the widest gap is before 0:12; the note at 0:03 goes after it too.
+	cues[1].Text = "(DOOR SLAMS)"
+	if from, ok := cutBetween(cues, 0, 4, 0, 4000, nil); !ok || from != 3000 {
+		t.Errorf("growing over a sound note: %d %v", from, ok)
+	}
+	// Never past the last line heard at the earlier shift.
+	if from, ok := cutBetween(cues, 1, 4, 0, 4000, nil); !ok || from != 12000 {
+		t.Errorf("growing, after a heard line: %d %v", from, ok)
+	}
+}
+
+func TestSoundOnly(t *testing.T) {
+	for text, want := range map[string]bool{
+		"(CHUCKLES)": true, "[door slams]": true, "♪": true, "♪ ♪": true, "- (GASPS)\n- [SIGHS]": true,
+		"<i>(sighs)</i>": true, "NICK: (sighs)": true,
+		"♪ la la la ♪": false, "Hello. (sighs)": false, "Spies for who?": false, "": false, "<i></i>": false,
+	} {
+		if got := soundOnly(text); got != want {
+			t.Errorf("%q: %v, want %v", text, got, want)
+		}
 	}
 }
