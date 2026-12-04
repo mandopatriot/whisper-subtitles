@@ -121,10 +121,20 @@ func (h *HolyArrs) do(ctx context.Context, method, path string, body io.Reader, 
 
 // SyncFix is the body of POST /api/v1/subtitles/{id}/sync (subtext.Fix):
 // an offset and/or a frame-rate change, applied as ms*from/to then +offset.
+// Breaks (HolyArrs 1.3.23) give a different whole shift from each FromMS on,
+// read on the subtitle's own clock; OffsetMS is the shift from 0.
 type SyncFix struct {
-	OffsetMS int64   `json:"offset_ms"`
-	FromFPS  float64 `json:"from_fps,omitempty"`
-	ToFPS    float64 `json:"to_fps,omitempty"`
+	OffsetMS int64       `json:"offset_ms"`
+	Breaks   []SyncBreak `json:"breaks,omitempty"`
+	FromFPS  float64     `json:"from_fps,omitempty"`
+	ToFPS    float64     `json:"to_fps,omitempty"`
+}
+
+// SyncBreak is one break of a SyncFix: every line that starts at or after
+// FromMS, until the next break, moves by OffsetMS.
+type SyncBreak struct {
+	FromMS   int64 `json:"from_ms"`
+	OffsetMS int64 `json:"offset_ms"`
 }
 
 func (f SyncFix) String() string {

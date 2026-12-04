@@ -54,6 +54,9 @@ type fakeAV struct {
 	names   []string          // uploadName of each upload
 	onCall  func(n int) error // optional: an error for upload n (from 1)
 	calls   int
+	// hearAt, when set, hears a window heard has none for, such as a
+	// probe between the usual windows.
+	hearAt func(start int64) Transcript
 }
 
 func (f *fakeAV) Duration() int64          { return f.dur }
@@ -84,7 +87,10 @@ func (f *fakeAV) Transcribe(ctx context.Context, path, lang string) (Transcript,
 			return Transcript{}, err
 		}
 	}
-	return f.heard[start], nil
+	if tr, ok := f.heard[start]; ok || f.hearAt == nil {
+		return tr, nil
+	}
+	return f.hearAt(start), nil
 }
 
 func engTrack() media.Track {

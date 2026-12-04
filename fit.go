@@ -65,10 +65,25 @@ type FitResult struct {
 	LangWindows, Usable, Inliers, Anchors int
 	SpreadMs                              int64
 	FitAfter, FitBefore                   float64
+	// Segments, when there is more than one, are stretches of the video
+	// heard at different shifts (breaks.go); OffsetMs is the first one's.
+	// Where each break falls is found afterwards (placeBreaks), so the
+	// lines are kept for it.
+	Segments []fitSegment
+	cands    []cueCand
+	anchors  []anchor
+	words    bool
 }
 
 func (r FitResult) String() string {
 	fix := fmt.Sprintf("offset %+d ms", r.OffsetMs)
+	if len(r.Segments) > 1 {
+		parts := make([]string, len(r.Segments))
+		for i, g := range r.Segments {
+			parts[i] = fmt.Sprintf("%+d ms in windows %d-%d", g.OffsetMs, g.FirstWin+1, g.LastWin+1)
+		}
+		fix = "shifts " + strings.Join(parts, ", ")
+	}
 	if r.FromFPS != 0 {
 		fix += fmt.Sprintf(", %g to %g fps", r.FromFPS, r.ToFPS)
 	}
@@ -127,6 +142,7 @@ func overlap(a, b map[string]bool) (shared int, jaccard float64) {
 // hears two lines as one segment).
 type cueCand struct {
 	first   int // index of the first cue, which gives the start
+	last    int // index of the last cue: first, or first+1 when merged
 	startMs int64
 	toks    map[string]bool
 	lead    []string // the first cue's first tokens, to find its start among words
@@ -142,7 +158,7 @@ func candidates(cues []Cue) []cueCand {
 	}
 	var out []cueCand
 	for i, c := range cues {
-		out = append(out, cueCand{i, c.StartMs, toks[i], leads[i]})
+		out = append(out, cueCand{i, i, c.StartMs, toks[i], leads[i]})
 		if i+1 < len(cues) {
 			m := map[string]bool{}
 			for t := range toks[i] {
@@ -151,7 +167,7 @@ func candidates(cues []Cue) []cueCand {
 			for t := range toks[i+1] {
 				m[t] = true
 			}
-			out = append(out, cueCand{i, c.StartMs, m, leads[i]})
+			out = append(out, cueCand{i, i + 1, c.StartMs, m, leads[i]})
 		}
 	}
 	sort.SliceStable(out, func(a, b int) bool { return out[a].startMs < out[b].startMs })
@@ -159,9 +175,13 @@ func candidates(cues []Cue) []cueCand {
 }
 
 // anchor is a segment matched to a cue: d is segment start - k*cue start.
+// first and last are the cues it matched (last is first+1 for two merged
+// cues), and at is when it was heard, in video ms.
 type anchor struct {
-	window int
-	d      float64
+	window      int
+	d           float64
+	first, last int
+	at          float64
 }
 
 // anchorsFor matches every segment of the counting windows to the cues,
@@ -207,7 +227,7 @@ func anchorsFor(cands []cueCand, wins []WindowText, counts []bool, k float64, wo
 				}
 				at = float64(w.BaseMs) + wd.Start*1000
 			}
-			out = append(out, anchor{wi, at - k*float64(bestC.startMs)})
+			out = append(out, anchor{window: wi, d: at - k*float64(bestC.startMs), first: bestC.first, last: bestC.last, at: at})
 		}
 	}
 	return out
@@ -382,6 +402,21 @@ func fitSubtitle(cues []Cue, subLang string, wins []WindowText) FitResult {
 	}
 	if best.k != 1 && len(best.inlierWins) < len(none.inlierWins)+fitFPSAdvantage {
 		best = none
+	}
+
+	// Parts of the video heard at clearly different shifts, with no
+	// frame-rate change, are a subtitle made for another cut: sync with
+	// breaks. A step in the shift can also half-fit a frame-rate change, so
+	// breaks win when they explain more windows than the best frame-rate
+	// change does; a real frame-rate change explains them all, and wins a tie.
+	if segs := segmentize(none.anchors, len(wins), minShift); len(segs) > 1 {
+		in := 0
+		for _, g := range segs {
+			in += len(g.wins)
+		}
+		if best.k == 1 || in > len(best.inlierWins) {
+			return fitWithBreaks(r, segs, none.anchors, cands, words, minShift, cues)
+		}
 	}
 
 	r.Usable, r.Inliers, r.Anchors = best.usable, len(best.inlierWins), len(best.anchors)

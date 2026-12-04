@@ -8,8 +8,9 @@ server.
 It does two jobs with one Whisper server, and only one piece of audio goes
 to the server at a time. Writing a subtitle goes before syncing one.
 
-It needs HolyArrs 1.3.11 or later, the first release with plugin subtitle
-sites.
+It needs HolyArrs 1.3.23 or later: 1.3.11 brought plugin subtitle sites,
+and 1.3.23 lets a sync fix change its shift partway, which syncing a
+subtitle made for another cut needs.
 
 ## Subtitles written from the audio
 
@@ -56,6 +57,38 @@ If the subtitle is early, late, or made for another frame rate, and the
 pieces agree, it uses HolyArrs's own Sync fix. The old file goes to the
 holding folder and History shows the change. If it is not sure, it leaves
 the subtitle alone and logs why.
+
+### Another cut
+
+A subtitle made for another cut of the video, such as the extended edition,
+the theatrical one, or a recording with the ads taken out, is right by one
+shift in one part and by another after a scene the two cuts don't share.
+When three or more pieces in a row agree on one shift and three or more on
+another, the plugin sends HolyArrs a break where the shift changes. One
+piece that disagrees with its neighbours never makes a break, and two
+shifts closer than the minimum (0.3 seconds with word timings, 1 second with
+phrase timings) count as one. Where only two pieces in a row heard enough,
+because the pieces around them were quiet, the plugin listens to an extra
+piece in that stretch: if it agrees, it is the third; if it hears another
+shift, or no extra piece hears enough, the subtitle is left alone. A
+stretch that two or more of its own pieces contradict is never given a
+shift they don't hear; the subtitle is left alone instead.
+
+To find where the shift changes, it listens to more pieces between the two,
+halving the stretch each time, until the pieces have heard the whole stretch
+between the last line heard at one shift and the first heard at the next.
+When a piece in the middle hears nothing new, the next one listens to the
+widest stretch not heard yet. Where the video has a scene the subtitle
+lacks, the break goes in the widest gap between the lines there. Where the
+subtitle has a scene the video lacks, HolyArrs leaves out its lines, so the
+break goes right after them. Either way, lines that are only sound notes,
+such as (SIGHS) or [door slams], just before the break move with the part
+they lead into, unless that would leave out a line heard in the audio. A line
+the plugin heard in the audio is never left out or moved by the wrong shift:
+if every place would do that, or a piece in between hears three or more
+lines agreeing on a third shift, the subtitle is left alone. A line Whisper didn't
+make out can still be left out, if it falls inside a stretch where the
+subtitle has more than the video.
 
 Waiting syncs are kept in the plugin's data folder, so a restart picks them
 up again; one cut off by the restart runs again from its start. A sync
