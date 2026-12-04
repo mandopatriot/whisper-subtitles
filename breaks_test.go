@@ -756,3 +756,27 @@ func TestSilent(t *testing.T) {
 		t.Error("silent")
 	}
 }
+
+// A bracket longer than one window, where nothing is said: the probes
+// cover it between them, and that is enough to place the break.
+func TestCheckBreakLongQuietStretch(t *testing.T) {
+	cues, two := grown(89, 700, 2000, 4500)
+	q0, q1 := cues[640].StartMs, cues[760].StartMs
+	if q1-q0 < 5*60_000 {
+		t.Fatalf("quiet stretch %d ms, want over 5 minutes", q1-q0)
+	}
+	place := func(ms int64) (float64, bool) {
+		if ms >= q0 && ms < q1 {
+			return 0, false
+		}
+		return two(ms)
+	}
+	r := breakRig(t, cues, place, true, 89)
+	if err := r.run(); err != nil {
+		t.Fatalf("%v\n%s", err, r.log)
+	}
+	f := r.syncBody(t)
+	if len(f.Breaks) != 1 || f.Breaks[0].FromMS != cues[700].StartMs {
+		t.Fatalf("sent %s, want the break at %d\n%s", f, cues[700].StartMs, r.log)
+	}
+}

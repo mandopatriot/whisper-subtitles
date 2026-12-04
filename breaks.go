@@ -37,8 +37,12 @@ import (
 // part after: no line heard in the audio may be among them.
 const (
 	breakMinWindows = 3 // windows in a row agreeing on a part's shift
-	breakMaxProbes  = 5 // probe windows to find one break
-	confirmMaxTries = 3 // extra windows to find a short part's third
+	breakMaxProbes  = 5 // probe windows to find one break, for a short bracket
+	// A bracket longer than that many windows, such as a quiet stretch
+	// between two parts, gets enough probes to be heard whole, plus one: at
+	// most breakMaxProbesLong.
+	breakMaxProbesLong = 12
+	confirmMaxTries    = 3 // extra windows to find a short part's third
 	// A line no anchor settled is said at a shift when saidMinShare of its
 	// words are in a segment heard there, starting at most saidSlackMs after.
 	saidMinShare   = 0.5
@@ -550,19 +554,27 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 			return nil, err
 		}
 		probed := map[int64]bool{}
-		for probe := 1; !covered(lastA.at, firstB.at); probe++ {
-			if probe > breakMaxProbes {
+		// Heard once one window covers the bracket, or the windows heard so
+		// far cover it between them.
+		bracketHeard := func() bool {
+			_, _, open := unheard(lastA.at, firstB.at)
+			return covered(lastA.at, firstB.at) || !open
+		}
+		for probe := 1; !bracketHeard(); probe++ {
+			if probe > min(max(breakMaxProbes, int(math.Ceil((firstB.at-lastA.at)/float64(durMs)))+1), breakMaxProbesLong) {
 				return nil, rule("break %d: after %d probe windows, the shift still changes somewhere in %s to %s", s, probe-1, srtStamp(int64(lastA.at)), srtStamp(int64(firstB.at)))
 			}
 			start := max(int64((lastA.at+firstB.at)/2)-durMs/2, int64(lastA.at))
 			if probed[start] {
 				// The middle was heard and told nothing new: hear the
-				// widest stretch not heard yet, unless none is left.
-				glo, ghi, open := unheard(lastA.at, firstB.at)
+				// widest stretch not heard yet from its start, so it is
+				// heard whole when shorter than a window and filled
+				// without holes when longer.
+				glo, _, open := unheard(lastA.at, firstB.at)
 				if !open {
 					break
 				}
-				start = max(int64((glo+ghi)/2)-durMs/2, int64(lastA.at))
+				start = max(int64(glo), int64(lastA.at))
 				if probed[start] {
 					return nil, rule("break %d: no new place to listen in %s to %s", s, srtStamp(int64(lastA.at)), srtStamp(int64(firstB.at)))
 				}
