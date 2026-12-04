@@ -828,3 +828,44 @@ func TestCheckBreakProbesMeet(t *testing.T) {
 		t.Fatalf("sent %s\n%s", f, r.log)
 	}
 }
+
+func TestUnconfirmedBetween(t *testing.T) {
+	if breakUnconfirmedWarn != 5 {
+		t.Fatal("5 lines get a line of their own")
+	}
+	if n := unconfirmedBetween(605, 615, map[int]bool{606: true}, map[int]bool{614: true}); n != 7 {
+		t.Errorf("%d, want 7 (607 to 613)", n)
+	}
+	if n := unconfirmedBetween(10, 11, nil, nil); n != 0 {
+		t.Errorf("neighbours: %d", n)
+	}
+}
+
+// The break's log line says how many lines around it were never heard, and
+// a long run of them gets a line of its own.
+func TestCheckBreakLogsUnconfirmed(t *testing.T) {
+	cues, two := grown(91, 700, 2000, 4500)
+	q0, q1 := cues[690].StartMs, cues[700].StartMs
+	place := func(ms int64) (float64, bool) {
+		if ms >= q0 && ms < q1 {
+			return 0, false // ten lines nobody says
+		}
+		return two(ms)
+	}
+	r := breakRig(t, cues, place, true, 91)
+	if err := r.run(); err != nil {
+		t.Fatalf("%v\n%s", err, r.log)
+	}
+	log := r.log.String()
+	if !strings.Contains(log, "lines between them unconfirmed)") || !strings.Contains(log, "worth checking by eye") {
+		t.Errorf("log %s", log)
+	}
+	r = breakRig(t, cues, two, true, 91)
+	if err := r.run(); err != nil {
+		t.Fatal(err)
+	}
+	// Every line said: at most a line Whisper didn't make out, no warning.
+	if !strings.Contains(r.log.String(), "lines between them unconfirmed)") || strings.Contains(r.log.String(), "by eye") {
+		t.Errorf("all said: %s", r.log)
+	}
+}

@@ -120,6 +120,12 @@ lines agreeing on a third shift, the subtitle is left alone. A line Whisper didn
 make out can still be left out, if it falls inside a stretch where the
 subtitle has more than the video.
 
+The log line for each break says how many lines between the last one heard
+before it and the first one heard after it were heard at neither shift.
+The break goes among those by the gap rules alone, so they may carry the
+wrong shift; with 5 or more, a second line names the stretch to check by
+eye.
+
 Waiting syncs are kept in the plugin's data folder, so a restart picks them
 up again; one cut off by the restart runs again from its start. A sync
 stopped by the time limit or by the Whisper server not answering in time is

@@ -663,8 +663,13 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 			return nil, rule("break %d falls before break %d", s, s-1)
 		}
 		breaks = append(breaks, SyncBreak{FromMS: from, OffsetMS: b.OffsetMs})
-		k.logf("%s: break %d from %s: %+d ms to %+d ms (last line heard at %s, first at %s)", who, s, srtStamp(from),
-			a.OffsetMs, b.OffsetMs, srtStamp(cues[lastA.first].StartMs), srtStamp(cues[firstB.first].StartMs))
+		unconfirmed := unconfirmedBetween(lastA.first, firstB.first, saidA, saidB)
+		k.logf("%s: break %d from %s: %+d ms to %+d ms (last line heard at %s, first at %s; %d lines between them unconfirmed)", who, s, srtStamp(from),
+			a.OffsetMs, b.OffsetMs, srtStamp(cues[lastA.first].StartMs), srtStamp(cues[firstB.first].StartMs), unconfirmed)
+		if unconfirmed >= breakUnconfirmedWarn {
+			k.logf("%s: break %d: %d lines from %s to %s were heard at neither shift, so where the shift changes among them is a guess; worth checking by eye", who, s,
+				unconfirmed, srtStamp(cues[lastA.first+1].StartMs), srtStamp(cues[firstB.first-1].StartMs))
+		}
 		for _, m := range pool {
 			heard[s-1+m.side][m.first] = true
 		}
@@ -720,6 +725,24 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 		k.logf("%s: HolyArrs will leave out %d lines and cut %d short where the shift shrinks, none of them heard", who, dropped, trimmed)
 	}
 	return breaks, nil
+}
+
+// breakUnconfirmedWarn is how many unconfirmed lines at a break get a log
+// line of their own, to check by eye.
+const breakUnconfirmedWarn = 5
+
+// unconfirmedBetween counts the lines after last and before first (the last
+// line heard at the earlier shift and the first at the later) that no
+// window heard at either shift, not even loosely (saidA, saidB). The break
+// goes among them by the gap rules alone, so they may carry the wrong shift.
+func unconfirmedBetween(last, first int, saidA, saidB map[int]bool) int {
+	n := 0
+	for c := last + 1; c < first; c++ {
+		if !saidA[c] && !saidB[c] {
+			n++
+		}
+	}
+	return n
 }
 
 // saidAt tells, loosely, which of two shifts a line no anchor settled was
