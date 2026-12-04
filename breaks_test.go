@@ -162,6 +162,13 @@ func TestFitContradictedStretch(t *testing.T) {
 		t.Fatalf("one: %s", r)
 	}
 
+	// A part's own windows count too: a run that drifted can hold windows
+	// far from the part's shift.
+	own := []fitSegment{{FirstWin: 0, LastWin: 5, raw: 2000, wins: []int{0, 1, 2, 3, 4, 5}}}
+	if _, n := contradicted(own, anchorsAt(2000, 2700, 2000, 2000, 1300, 2000)); n != 2 {
+		t.Errorf("own windows: %d contradict, want 2", n)
+	}
+
 	nan := math.NaN()
 	for _, c := range []struct {
 		name   string
@@ -371,6 +378,30 @@ func TestCheckBreakProbeRefusals(t *testing.T) {
 	}
 	r.noSync(t)
 
+	// Probes in another language add nothing: after the middle and the
+	// widest stretch the windows left unheard, the stretch left is the same
+	// one, so the check stops there rather than send the same audio again.
+	r = breakRig(t, cues, two, true, 61)
+	starts := map[int64]bool{}
+	for _, st := range media.WindowStarts(filmMs) {
+		starts[st] = true
+	}
+	hear := r.av.hearAt
+	r.av.hearAt = func(st int64) Transcript {
+		tr := hear(st)
+		if !starts[st] {
+			tr.Language = "fr"
+		}
+		return tr
+	}
+	if err := r.run(); !errors.Is(err, errRule) || !strings.Contains(err.Error(), "no new place to listen") {
+		t.Errorf("probes in French: %v\n%s", err, r.log)
+	}
+	if n := len(starts); r.av.calls != n+2 {
+		t.Errorf("probes in French: %d uploads, want %d", r.av.calls, n+2)
+	}
+	r.noSync(t)
+
 	r = breakRig(t, cues, two, true, 61)
 	n := len(media.WindowStarts(filmMs))
 	r.av.onCall = func(k int) error {
@@ -400,9 +431,18 @@ func TestThirdShift(t *testing.T) {
 		{[]float64{3300, 3350, 3400}, 3},               // 1.35 s from a, together: a part
 		{[]float64{-40000, -40100, -39900, -40050}, 4}, // far on the other side
 	} {
-		if n, _ := thirdShift(c.ds, 2000, 6500); n != c.want {
+		var xs []anchor
+		for i, d := range c.ds {
+			xs = append(xs, anchor{d: d, first: i})
+		}
+		if n, _ := thirdShift(xs, 2000, 6500); n != c.want {
 			t.Errorf("%v: %d, want %d", c.ds, n, c.want)
 		}
+	}
+	// One line matched by three segments is one line.
+	same := []anchor{{d: 22000, first: 9}, {d: 22050, first: 9}, {d: 21950, first: 9}, {d: 22010, first: 10}}
+	if n, _ := thirdShift(same, 2000, 6500); n != 0 {
+		t.Errorf("two lines, one matched three times: %d", n)
 	}
 }
 
@@ -475,7 +515,7 @@ func TestCutBetween(t *testing.T) {
 func TestSoundOnly(t *testing.T) {
 	for text, want := range map[string]bool{
 		"(CHUCKLES)": true, "[door slams]": true, "♪": true, "♪ ♪": true, "- (GASPS)\n- [SIGHS]": true,
-		"<i>(sighs)</i>": true, "NICK: (sighs)": true,
+		"<i>(sighs)</i>": true, "NICK: (sighs)": true, "♫": true, "♫ ♪": true,
 		"♪ la la la ♪": false, "Hello. (sighs)": false, "Spies for who?": false, "": false, "<i></i>": false,
 	} {
 		if got := soundOnly(text); got != want {

@@ -238,25 +238,20 @@ func fitWithBreaks(r FitResult, segs []fitSegment, anchors []anchor, cands []cue
 }
 
 // contradicted finds the stretch of the video that the most usable windows
-// outside every part contradict, and how many do. A window before the first
-// part, after the last or among a part's own windows contradicts it when its
-// median is over fitInlierTolMs from the part's shift; one between two parts
-// when it is at neither. It names the stretch for the log.
+// contradict, and how many do. A window of a part, before the first part,
+// after the last or among a part's own windows contradicts it when its
+// median is over fitInlierTolMs from the part's shift (a part's run can
+// drift so that its own windows do); one between two parts when it is at
+// neither. It names the stretch for the log.
 func contradicted(segs []fitSegment, anchors []anchor) (string, int) {
 	per := map[int][]float64{}
 	for _, a := range anchors {
 		per[a.window] = append(per[a.window], a.d)
 	}
-	in := map[int]bool{}
-	for _, g := range segs {
-		for _, w := range g.wins {
-			in[w] = true
-		}
-	}
 	type stretch struct{ part, gap int } // gap 1: between part and part+1
 	count := map[stretch]int{}
 	for w, ds := range per {
-		if len(ds) < fitMinAnchors || in[w] {
+		if len(ds) < fitMinAnchors {
 			continue
 		}
 		m := median(ds)
@@ -401,7 +396,7 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 			side int
 		}
 		var pool []mark
-		add := func(as []anchor) (na, nb int, other []float64) {
+		add := func(as []anchor) (na, nb int, other []anchor) {
 			for _, x := range as {
 				if x.at < lo || x.at > hi {
 					continue
@@ -414,7 +409,7 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 					nb++
 					pool = append(pool, mark{x, sd})
 				default:
-					other = append(other, x.d)
+					other = append(other, x)
 				}
 			}
 			return
@@ -495,6 +490,9 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 					break
 				}
 				start = max(int64((glo+ghi)/2)-durMs/2, int64(lastA.at))
+				if probed[start] {
+					return nil, rule("break %d: no new place to listen in %s to %s", s, srtStamp(int64(lastA.at)), srtStamp(int64(firstB.at)))
+				}
 			}
 			probed[start] = true
 			name := fmt.Sprintf("%s, break %d, probe %d at %s", who, s, probe, srtStamp(start))
@@ -509,7 +507,7 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 				return nil, fmt.Errorf("%w: a probe window was lost to the connection (%v)", errCutOff, first)
 			}
 			var na, nb int
-			var other []float64
+			var other []anchor
 			if w.Err == nil && heardIn(w, subLang) {
 				na, nb, other = add(anchorsFor(r.cands, []WindowText{w}, []bool{true}, 1, r.words))
 				heardSpans = append(heardSpans, [2]float64{float64(w.BaseMs), float64(w.BaseMs + durMs)})
@@ -667,9 +665,18 @@ func saidAt(c Cue, heard []WindowText, a, b float64) int {
 // thirdShift says whether lines heard at neither shift a nor b agree on a
 // shift of their own, clearly apart from both: at least fitMinAnchors of
 // them within fitInlierTolMs of their median, which is more than twice that
-// from a and b. It gives how many and the shift, or 0. Lines just outside
-// the tolerance, scattered around a or b, are rough timings, not a part.
-func thirdShift(ds []float64, a, b float64) (int, int64) {
+// from a and b. Each line counts once, however many segments matched it. It
+// gives how many and the shift, or 0. Lines just outside the tolerance,
+// scattered around a or b, are rough timings, not a part.
+func thirdShift(xs []anchor, a, b float64) (int, int64) {
+	seen := map[int]bool{}
+	var ds []float64
+	for _, x := range xs {
+		if !seen[x.first] {
+			seen[x.first] = true
+			ds = append(ds, x.d)
+		}
+	}
 	if len(ds) < fitMinAnchors {
 		return 0, 0
 	}
@@ -747,9 +754,9 @@ func cutBetween(cues []Cue, last, first int, offA, offB int64, heardA map[int]bo
 }
 
 // soundOnly says whether a line holds only hearing-impaired notes, such as
-// (CHUCKLES), [door slams] or ♪, and no words anyone says.
+// (CHUCKLES), [door slams], ♪ or ♫, and no words anyone says.
 func soundOnly(text string) bool {
-	return len(tokenList(text)) == 0 && strings.ContainsAny(text, "([♪")
+	return len(tokenList(text)) == 0 && strings.ContainsAny(text, "([♪♫")
 }
 
 // segmentAt is the index in plan (rising FromMS, the first at 0) of the break
