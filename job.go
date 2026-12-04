@@ -75,6 +75,8 @@ type checker struct {
 	checkOnly bool
 	logf      func(format string, args ...any)
 	open      func(path string) (video, io.Closer, error)
+	// synced, when set, is told of each subtitle row a sync created.
+	synced func(SyncedRow)
 }
 
 // readSub reads a subtitle file (at most maxSubBytes) and its SHA-256.
@@ -126,6 +128,9 @@ func (k *checker) check(ctx context.Context, c Candidate, loc Located) error {
 	if err != nil {
 		return err
 	}
+	if wins, err = k.refine(ctx, c.String(), v, ch.Track, lang, c.Language, durMs, cues, wins); err != nil {
+		return err
+	}
 	r := fitSubtitle(cues, c.Language, wins)
 	if !r.Sync {
 		// Too few windows, when lost windows could be why: the language rule
@@ -158,6 +163,9 @@ func (k *checker) check(ctx context.Context, c Candidate, loc Located) error {
 		return fmt.Errorf("sync %s: %w", fix, err)
 	}
 	k.logf("%s: synced %s, now subtitle %d: %s", c, fix, nr.ID, r)
+	if k.synced != nil {
+		k.synced(SyncedRow{SubtitleID: nr.ID, TitleID: c.TitleID, FileID: c.FileID, Path: c.SubRel})
+	}
 	if len(fix.Breaks) > 0 {
 		// HolyArrs counts, for each break, the lines it left out and cut short.
 		if b, err := json.Marshal(nr.Sync["breaks"]); err == nil && nr.Sync["breaks"] != nil {
@@ -292,7 +300,7 @@ func (k *checker) unchanged(ctx context.Context, c Candidate, loc Located, sum [
 		return fmt.Errorf("%w: the subtitle is gone from HolyArrs since it was read", errRule)
 	case row.State != "present" || row.RelativePath == nil || *row.RelativePath != c.SubRel:
 		return fmt.Errorf("%w: the subtitle changed in HolyArrs since it was read (now %s)", errRule, row.State)
-	case len(row.Sync) > 0:
+	case len(row.Sync) > 0 && !c.Again:
 		return fmt.Errorf("%w: its timing was changed since it was read", errRule)
 	}
 	_, now, err := readSub(loc.Sub)

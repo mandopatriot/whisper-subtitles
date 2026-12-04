@@ -53,6 +53,8 @@ Add a subtitle site of kind **Plugin** with the address
 When HolyArrs saves or upgrades a subtitle, the plugin cuts twelve 90 second
 pieces of the video's sound (away from the end credits), asks your Whisper
 server what is said and when, and matches that against the subtitle's lines.
+Where neighbouring pieces disagree and one side has too few pieces to tell,
+it listens to more (see below).
 If the subtitle is early, late, or made for another frame rate, and the
 pieces agree, it uses HolyArrs's own Sync fix. The old file goes to the
 holding folder and History shows the change. If it is not sure, it leaves
@@ -74,6 +76,27 @@ shift, or no extra piece hears enough, the subtitle is left alone. A
 stretch that two or more of its own pieces contradict is never given a
 shift they don't hear; the subtitle is left alone instead.
 
+Breaks close together, such as the ad breaks in a subtitle timed for a TV
+broadcast, can leave a part between them with only one or two of the
+twelve pieces. Where two neighbouring runs of agreeing pieces disagree and
+either has fewer than three, the plugin listens to an extra piece in the
+widest stretch between them that no piece has heard, and again, until each
+run has three, no stretch is left that holds a piece without overlapping
+another, a round of extra pieces hears nothing, or 12 were added. A part
+needs about 4½ minutes for three separate pieces, so a shorter one (such as
+a short recap) still can't be one, and its subtitle is left alone. A
+subtitle with a recap the video doesn't have is left alone too, since its
+lines would go before the start. A video whose pieces all agree is heard in
+the usual twelve.
+
+Breaks also work together with a frame-rate change, such as a 25 fps
+subtitle of another cut: the shifts are measured after the frame-rate
+change, and the change and the breaks are sent together. As for a
+frame-rate change alone, it must explain two more pieces than anything
+without one, with at least six agreeing. Small, even steps across three or
+more parts that one straight line would explain are a steady drift from a
+frame rate the plugin doesn't try, not breaks, and are left alone.
+
 To find where the shift changes, it listens to more pieces between the two,
 halving the stretch each time, until the pieces have heard the whole stretch
 between the last line heard at one shift and the first heard at the next.
@@ -81,7 +104,9 @@ When a piece in the middle hears nothing new, the next one listens to the
 widest stretch not heard yet. Where the video has a scene the subtitle
 lacks, the break goes in the widest gap between the lines there. Where the
 subtitle has a scene the video lacks, HolyArrs leaves out its lines, so the
-break goes right after them. Either way, lines that are only sound notes,
+break goes right after them, unless a gap between two lines there is long
+enough to take the whole difference, as an ad break is: then the break goes
+after that gap and no line is left out. Either way, lines that are only sound notes,
 such as (SIGHS) or [door slams], just before the break move with the part
 they lead into, unless that would leave out a line heard in the audio. A line
 the plugin heard in the audio is never left out or moved by the wrong shift:
@@ -117,6 +142,13 @@ server sends them.
 - Only subtitles HolyArrs saved (fetched or chosen by hand), beside the
   video, in SRT, VTT, ASS or SSA, never synced before, and not written from
   the audio.
+- With **Check subtitles this plugin synced again** on, subtitles this
+  plugin synced are checked once more: switching it on queues each one, and
+  **Check these titles** includes them. HolyArrs records a plugin's sync
+  like a person's, so the plugin keeps its own list (the newest 5,000) from
+  version 1.2.0 on. Subtitles a person synced, or synced before 1.2.0, are
+  never checked again. One found right (under the minimum shift) is left
+  as it is.
 - Shows scoring at or above 96, and movies at or above 86, are trusted and
   skipped (both can be changed).
 - Subtitles in another language than the sound are skipped.
@@ -154,6 +186,8 @@ few windows to decide: it is not counted as left alone.
 4. Turn on **Check only** for a first run of sync: it logs what it would
    change and changes nothing.
 5. To check titles by hand, list their ids in **Check these titles** and save.
+6. After updating the plugin, turn on **Check subtitles this plugin synced
+   again** to check what it synced before with the newer rules.
 
 **Write subtitles from the audio** and **Line up saved subtitles** turn each
 job off on its own.

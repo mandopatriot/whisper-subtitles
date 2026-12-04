@@ -73,6 +73,18 @@ type FitResult struct {
 	cands    []cueCand
 	anchors  []anchor
 	words    bool
+	// k is the exact frame-rate ratio the anchors were timed with (1 for
+	// none); FromFPS/ToFPS are what is sent for it.
+	k float64
+}
+
+// scale is a subtitle time after the frame-rate change, as HolyArrs's
+// subtext.Fix.scale works it out from the rates sent.
+func (r FitResult) scale(ms int64) int64 {
+	if r.FromFPS == 0 || r.ToFPS == 0 {
+		return ms
+	}
+	return int64(float64(ms)*r.FromFPS/r.ToFPS + 0.5)
 }
 
 func (r FitResult) String() string {
@@ -344,6 +356,19 @@ func share(anchors []anchor, b float64) float64 {
 	return float64(n) / float64(len(anchors))
 }
 
+// wordTimings says whether anchors are timed by words: when every counting
+// window that heard speech has them; otherwise all are timed by phrases.
+func wordTimings(wins []WindowText, counts []bool) bool {
+	words, heardAny := true, false
+	for i, w := range wins {
+		if counts[i] && len(w.Tr.Segments) > 0 {
+			heardAny = true
+			words = words && w.Tr.Words
+		}
+	}
+	return words && heardAny
+}
+
 // fitSubtitle decides whether and how to sync cues in subLang to the speech
 // heard in wins. It never syncs unless every rule in plan section 4 holds.
 func fitSubtitle(cues []Cue, subLang string, wins []WindowText) FitResult {
@@ -367,24 +392,17 @@ func fitSubtitle(cues []Cue, subLang string, wins []WindowText) FitResult {
 		return r
 	}
 	cands := candidates(cues)
-	// Word timings are used when every counting window that heard speech
-	// has them; otherwise all anchors are timed by phrases.
-	words, heardAny := true, false
-	for i, w := range wins {
-		if counts[i] && len(w.Tr.Segments) > 0 {
-			heardAny = true
-			words = words && w.Tr.Words
-		}
-	}
-	words = words && heardAny
+	words := wordTimings(wins, counts)
 	minShift := int64(fitMinShiftPhrasesMs)
 	r.Timing = "phrases"
 	if words {
 		r.Timing, minShift = "words", fitMinShiftWordsMs
 	}
 
+	r.k = 1
 	none := consensus(1, 0, 0, anchorsFor(cands, wins, counts, 1, words), len(wins))
 	best := none
+	var fits []kFit // every frame-rate change tried
 	for _, a := range fpsRates {
 		for _, b := range fpsRates {
 			if a.label == b.label {
@@ -392,6 +410,7 @@ func fitSubtitle(cues []Cue, subLang string, wins []WindowText) FitResult {
 			}
 			k := a.exact / b.exact
 			f := consensus(k, a.label, b.label, anchorsFor(cands, wins, counts, k, words), len(wins))
+			fits = append(fits, f)
 			better := len(f.inlierWins) > len(best.inlierWins) ||
 				len(f.inlierWins) == len(best.inlierWins) && best.k != 1 && (f.inlierAnchors > best.inlierAnchors ||
 					f.inlierAnchors == best.inlierAnchors && f.spread < best.spread)
@@ -404,26 +423,61 @@ func fitSubtitle(cues []Cue, subLang string, wins []WindowText) FitResult {
 		best = none
 	}
 
-	// Parts of the video heard at clearly different shifts, with no
-	// frame-rate change, are a subtitle made for another cut: sync with
-	// breaks. A step in the shift can also half-fit a frame-rate change, so
-	// breaks win when they explain more windows than the best frame-rate
-	// change does; a real frame-rate change explains them all, and wins a tie.
-	if segs := segmentize(none.anchors, len(wins), minShift); len(segs) > 1 {
-		in := 0
+	// Parts of the video heard at clearly different shifts are a subtitle
+	// made for another cut: sync with breaks. A step in the shift can also
+	// half-fit a frame-rate change, so breaks win when they explain more
+	// windows than the best frame-rate change does; a real frame-rate change
+	// explains them all, and wins a tie. Breaks together with a frame-rate
+	// change must beat everything without one by fitFPSAdvantage windows, as
+	// a frame-rate change alone must.
+	at := make([]int64, len(wins))
+	for i, w := range wins {
+		at[i] = w.BaseMs
+	}
+	inParts := func(segs []fitSegment) int {
+		n := 0
 		for _, g := range segs {
-			in += len(g.wins)
+			n += len(g.wins)
 		}
-		if best.k == 1 || in > len(best.inlierWins) {
-			return fitWithBreaks(r, segs, none.anchors, cands, words, minShift, cues)
+		return n
+	}
+	// Parts that are one steady drift (steadyDrift) are not breaks.
+	partsAt := func(f kFit) []fitSegment {
+		segs := segmentize(f.anchors, len(wins), minShift)
+		if _, drift := steadyDrift(segs, f.anchors, at); drift {
+			return nil
 		}
+		return segs
+	}
+	noFPS := len(none.inlierWins)
+	noneSegs := partsAt(none)
+	if len(noneSegs) > 1 {
+		noFPS = max(noFPS, inParts(noneSegs))
+	}
+	var fpsSegs []fitSegment
+	var fpsFit kFit
+	for _, f := range fits {
+		if segs := partsAt(f); len(segs) > 1 && inParts(segs) > inParts(fpsSegs) {
+			fpsSegs, fpsFit = segs, f
+		}
+	}
+	constFPS := 0
+	if best.k != 1 {
+		constFPS = len(best.inlierWins)
+	}
+	if in := inParts(fpsSegs); len(fpsSegs) > 1 && in >= noFPS+fitFPSAdvantage && in > constFPS {
+		r.FromFPS, r.ToFPS, r.k = fpsFit.from, fpsFit.to, fpsFit.k
+		return fitWithBreaks(r, fpsSegs, fpsFit.anchors, none.anchors, cands, words, minShift, cues, at)
+	}
+	if len(noneSegs) > 1 && (best.k == 1 || inParts(noneSegs) > len(best.inlierWins)) {
+		return fitWithBreaks(r, noneSegs, none.anchors, none.anchors, cands, words, minShift, cues, at)
 	}
 
 	r.Usable, r.Inliers, r.Anchors = best.usable, len(best.inlierWins), len(best.anchors)
 	r.SpreadMs = int64(math.Round(best.spread))
 	r.OffsetMs = int64(math.Round(best.b/10) * 10)
 	if best.k != 1 {
-		r.FromFPS, r.ToFPS = best.from, best.to
+		r.FromFPS, r.ToFPS, r.k = best.from, best.to, best.k
 	}
 	r.FitAfter = share(best.anchors, best.b)
 	r.FitBefore = share(none.anchors, 0)

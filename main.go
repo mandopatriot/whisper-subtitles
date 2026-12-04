@@ -80,6 +80,7 @@ func newApp(dataDir string, set Settings, ha *HolyArrs, folders []Folder, out io
 			a.site = newSiteServer(ha, s, mk, a.logf, a.jobTimeout)
 		}
 	}
+	k.synced = a.recordSync
 	a.check = k.check // with no address no worker runs, so it is never called
 	return a, nil
 }
@@ -122,6 +123,51 @@ func (a *app) queueCheckTitles() {
 	}
 	a.st.CheckTitlesDone = a.set.CheckTitlesRaw
 	fmt.Fprintf(a.out, "check_titles: queued %d titles\n", len(a.set.CheckTitles))
+	a.saveLocked()
+}
+
+// recordSync remembers a subtitle row this plugin's sync created.
+func (a *app) recordSync(r SyncedRow) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.st.recordSync(r)
+	a.saveLocked()
+}
+
+// ours is the set of subtitle ids this plugin synced, now.
+func (a *app) ours() map[int64]bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.st.ours()
+}
+
+// queueRechecks queues a re-check of every subtitle this plugin synced, once
+// each time recheck_synced is switched on.
+func (a *app) queueRechecks() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case !a.set.RecheckSynced:
+		if a.st.RecheckQueued {
+			a.st.RecheckQueued = false
+			a.saveLocked()
+		}
+		return
+	case a.st.RecheckQueued:
+		return
+	case !a.set.Sync:
+		fmt.Fprintln(a.out, "recheck_synced: sync is off; nothing queued")
+		return
+	}
+	n := 0
+	for _, r := range a.st.Synced {
+		if d := a.st.push(Job{TitleID: r.TitleID, FileID: r.FileID, Path: r.Path, Manual: true, Again: true}); d != nil {
+			fmt.Fprintf(a.out, "queue full: dropped %s\n", d)
+		}
+		n++
+	}
+	a.st.RecheckQueued = true
+	fmt.Fprintf(a.out, "recheck_synced: queued %d subtitles this plugin synced\n", n)
 	a.saveLocked()
 }
 
@@ -259,7 +305,7 @@ func stoppedByLimit(ctx context.Context, err error) bool {
 
 // retryOf is the job that tries c again by itself.
 func retryOf(j Job, c Candidate) Job {
-	return Job{EventID: j.EventID, TitleID: j.TitleID, Kind: j.Kind, FileID: c.FileID, Path: c.SubRel, Manual: j.Manual, Tries: j.Tries}
+	return Job{EventID: j.EventID, TitleID: j.TitleID, Kind: j.Kind, FileID: c.FileID, Path: c.SubRel, Manual: j.Manual, Tries: j.Tries, Again: j.Again}
 }
 
 // runJob picks, locates and checks the subtitles of one job. It returns the
@@ -276,12 +322,12 @@ func (a *app) runJob(ctx context.Context, j Job) (retry []Job) {
 	var cands []Candidate
 	if j.wholeTitle() {
 		var skipped []string
-		cands, skipped = pickForTitle(files, a.set)
+		cands, skipped = pickForTitle(files, a.set, a.ours())
 		for _, s := range skipped {
 			a.logf("%s: %s", j, s)
 		}
 	} else {
-		c, err := pickForEvent(files, j, a.set)
+		c, err := pickForEvent(files, j, a.set, a.ours())
 		if err != nil {
 			a.logf("%s: %v", j, err)
 			return
@@ -316,6 +362,7 @@ func (a *app) run(ctx context.Context, r io.Reader) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.queueCheckTitles()
+	a.queueRechecks()
 	var wg sync.WaitGroup
 	workers := a.set.Jobs
 	if a.set.ASRURL == "" || !a.set.Sync {

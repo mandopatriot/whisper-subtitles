@@ -49,7 +49,7 @@ func TestDecodeTitleSubtitles(t *testing.T) {
 func TestPickForEvent(t *testing.T) {
 	files := titleFiles(t)
 	j := Job{EventID: 1, TitleID: 42, Kind: "movie", FileID: 311, Path: "Arrival (2016)/Arrival (2016).en.srt"}
-	c, err := pickForEvent(files, j, defaults())
+	c, err := pickForEvent(files, j, defaults(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestPickForEvent(t *testing.T) {
 		{TitleID: 42, Kind: "movie", FileID: 311, Path: "Arrival (2016)/Arrival (2016).pt-BR.ass"},
 		{TitleID: 42, Kind: "movie", FileID: 311, Path: "Arrival (2016)/Arrival (2016).it.sub"},
 	} {
-		if _, err := pickForEvent(files, bad, defaults()); !errors.Is(err, errRule) {
+		if _, err := pickForEvent(files, bad, defaults(), nil); !errors.Is(err, errRule) {
 			t.Errorf("%+v: err = %v, want a rule", bad, err)
 		}
 	}
@@ -126,7 +126,7 @@ func TestCheckRowRules(t *testing.T) {
 		{"translated is still checked", row(made("translated")), "movie", false, ""},
 	}
 	for _, c := range cases {
-		err := checkRow(c.r, c.kind, set, c.manual)
+		err := checkRow(c.r, c.kind, set, c.manual, nil)
 		switch {
 		case c.rule == "" && err != nil:
 			t.Errorf("%s: %v, want it to pass", c.name, err)
@@ -139,16 +139,16 @@ func TestCheckRowRules(t *testing.T) {
 func TestCheckRowThresholdSettings(t *testing.T) {
 	set := defaults()
 	set.ThresholdMovies, set.ThresholdEpisodes = 101, 0
-	if err := checkRow(row(func(r *SubRow) { n := 100; r.Score = &n }), "movie", set, false); err != nil {
+	if err := checkRow(row(func(r *SubRow) { n := 100; r.Score = &n }), "movie", set, false, nil); err != nil {
 		t.Errorf("threshold 101 must never skip: %v", err)
 	}
-	if err := checkRow(row(func(r *SubRow) { n := 0; r.Score = &n }), "episode", set, false); err == nil {
+	if err := checkRow(row(func(r *SubRow) { n := 0; r.Score = &n }), "episode", set, false, nil); err == nil {
 		t.Error("threshold 0 must skip every scored subtitle")
 	}
 }
 
 func TestPickForTitle(t *testing.T) {
-	got, skipped := pickForTitle(titleFiles(t), defaults())
+	got, skipped := pickForTitle(titleFiles(t), defaults(), nil)
 	if len(got) != 2 || got[0].SubtitleID != 9001 || got[1].SubtitleID != 9007 || got[1].Format != "vtt" {
 		t.Errorf("picked %+v, want 9001 and 9007", got)
 	}
@@ -165,11 +165,11 @@ func TestPickForRetry(t *testing.T) {
 	set := defaults()
 	set.ThresholdMovies = 80 // the en.srt scores 85
 	j := Job{TitleID: 42, FileID: 311, Path: "Arrival (2016)/Arrival (2016).en.srt", Tries: 1}
-	if _, err := pickForEvent(files, j, set); !errors.Is(err, errRule) {
+	if _, err := pickForEvent(files, j, set, nil); !errors.Is(err, errRule) {
 		t.Errorf("event retry over the threshold: %v", err)
 	}
 	j.Manual = true
-	if c, err := pickForEvent(files, j, set); err != nil || c.SubtitleID != 9001 {
+	if c, err := pickForEvent(files, j, set, nil); err != nil || c.SubtitleID != 9001 {
 		t.Errorf("check_titles retry: %+v, %v", c, err)
 	}
 	if j.wholeTitle() || !(Job{TitleID: 42, Manual: true}).wholeTitle() {
