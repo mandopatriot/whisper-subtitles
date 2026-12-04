@@ -208,6 +208,13 @@ job off on its own.
 MKV and WebM files are read today; other containers get no offer and are
 skipped by sync with a log line.
 
+## Code
+
+Besides the README, licence and security policy, the root keeps only what
+HolyArrs's catalog reads or builds there: `holyarrs-plugin.json`, `go.mod`,
+the icon and a small `main.go`, which the catalog builds with `go build .`. The plugin itself is in `internal/plugin`, and the Matroska
+and WebM reader in `internal/media`. Run the tests with `go test ./...`.
+
 ## Licence
 
 AGPL-3.0
