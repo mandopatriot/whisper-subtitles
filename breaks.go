@@ -512,6 +512,9 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 		}
 		// unheard gives the widest stretch of from to to that no window
 		// has heard, or ok false when they heard all of it between them.
+		// Holes up to saidSlackMs don't count: a window's start is its
+		// first block's, a little off the one asked for, so two windows
+		// meant to meet can leave a sliver no line could hide in.
 		unheard := func(from, to float64) (lo, hi float64, ok bool) {
 			spans := append([][2]float64(nil), heardSpans...)
 			sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
@@ -528,7 +531,7 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 			if at < to && to-at > hi-lo {
 				lo, hi = at, to
 			}
-			return lo, hi, hi > lo
+			return lo, hi, hi-lo > saidSlackMs
 		}
 		var lastA, firstB *mark
 		bracket := func() error {

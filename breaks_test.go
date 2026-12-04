@@ -807,3 +807,24 @@ func TestCheckBreakLongQuietStretch(t *testing.T) {
 		t.Fatalf("sent %s, want the break at %d\n%s", f, cues[700].StartMs, r.log)
 	}
 }
+
+// Probes that meet within a sliver (window starts are their first block's,
+// a few ms off the start asked for) hear the bracket whole.
+func TestCheckBreakProbesMeet(t *testing.T) {
+	cues, two := grown(89, 700, 2000, 4500)
+	q0, q1 := cues[640].StartMs, cues[760].StartMs
+	place := func(ms int64) (float64, bool) {
+		if ms >= q0 && ms < q1 {
+			return 0, false
+		}
+		return two(ms)
+	}
+	r := breakRig(t, cues, place, true, 89)
+	r.av.baseOff = 77 // each window's first block starts 77 ms after the start asked for
+	if err := r.run(); err != nil {
+		t.Fatalf("%v\n%s", err, r.log)
+	}
+	if f := r.syncBody(t); len(f.Breaks) != 1 || f.Breaks[0].FromMS != cues[700].StartMs {
+		t.Fatalf("sent %s\n%s", f, r.log)
+	}
+}
