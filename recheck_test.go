@@ -119,3 +119,46 @@ func TestQueueRechecks(t *testing.T) {
 		t.Errorf("on again: %d queued", len(a.st.Pending))
 	}
 }
+
+// More synced rows than the queue holds are queued in batches as it
+// empties, none lost; rows the re-checks create are not checked again; and a
+// title waiting for a check_titles run is not queued row by row too.
+func TestQueueRechecksBatches(t *testing.T) {
+	if recheckBatch != 250 {
+		t.Fatal("re-checks fill half the queue")
+	}
+	a, log := testApp(t, readySettings(), t.TempDir())
+	for i := range int64(600) {
+		a.st.recordSync(SyncedRow{SubtitleID: 1000 + i, TitleID: 100 + i, FileID: 1, Path: "x.srt"})
+	}
+	a.st.push(Job{TitleID: 105, Manual: true}) // a check_titles run for title 105
+	a.set.RecheckSynced = true
+	a.queueRechecks()
+	if n := len(a.st.Pending); n != recheckBatch {
+		t.Fatalf("first batch: %d pending", n)
+	}
+	if !strings.Contains(log.String(), "more as the queue empties") {
+		t.Errorf("log %s", log)
+	}
+	seen := map[int64]int{}
+	for len(a.st.Pending) > 0 {
+		j := a.st.Pending[0]
+		if j.Again {
+			seen[j.TitleID]++
+			// A re-check that syncs again records a new row.
+			a.st.recordSync(SyncedRow{SubtitleID: 9000 + j.TitleID, TitleID: j.TitleID, FileID: 1, Path: "x.srt"})
+		}
+		a.finish(j, false, nil)
+	}
+	if len(seen) != 599 || seen[105] != 0 {
+		t.Errorf("%d titles re-checked, title 105 %d times; want 599 and 0", len(seen), seen[105])
+	}
+	for id, n := range seen {
+		if n != 1 {
+			t.Errorf("title %d re-checked %d times", id, n)
+		}
+	}
+	if a.st.RecheckNext != a.st.RecheckEnd || !a.st.RecheckQueued {
+		t.Errorf("done: next %d end %d queued %v", a.st.RecheckNext, a.st.RecheckEnd, a.st.RecheckQueued)
+	}
+}

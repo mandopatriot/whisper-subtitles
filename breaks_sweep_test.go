@@ -150,19 +150,34 @@ func TestBreakSweep(t *testing.T) {
 }
 
 // keepsHeard fails the sweep when a sync left out a line some window or
-// probe heard: that must never happen, however the break lands.
+// probe heard: that must never happen, however the break lands. A line is
+// heard when a segment of any upload matches it as the plugin matches (a
+// segment that merged two lines, or with a word misheard, still counts when
+// the plugin would match it), at the frame rate sent, at any shift.
 func keepsHeard(t *testing.T, r *checkRig, cues []Cue, f SyncFix) {
 	t.Helper()
 	sc := FitResult{FromFPS: f.FromFPS, ToFPS: f.ToFPS}.scale
 	gone, _ := dropsFor(cues, append([]SyncBreak{{0, f.OffsetMS}}, f.Breaks...), sc)
-	heard := map[string]bool{}
+	k := 1.0
+	if f.FromFPS != 0 {
+		k = f.FromFPS / f.ToFPS
+	}
+	var wins []WindowText
 	for _, e := range r.av.extract {
-		for _, sg := range r.av.hearAt(e.start).Segments {
-			heard[sg.Text] = true
+		wins = append(wins, WindowText{BaseMs: e.start, Tr: r.av.hearAt(e.start)})
+	}
+	all := make([]bool, len(wins))
+	for i := range all {
+		all[i] = true
+	}
+	heard := map[int]bool{}
+	for _, words := range []bool{false, true} {
+		for _, a := range anchorsFor(candidates(cues), wins, all, k, words) {
+			heard[a.first] = true
 		}
 	}
 	for i, g := range gone {
-		if g && heard[cues[i].Text] {
+		if g && heard[i] {
 			t.Errorf("line %d %q was heard but left out", i, cues[i].Text)
 		}
 	}

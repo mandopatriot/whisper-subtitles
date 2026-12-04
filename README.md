@@ -121,7 +121,8 @@ make out can still be left out, if it falls inside a stretch where the
 subtitle has more than the video.
 
 The log line for each break says how many lines between the last one heard
-before it and the first one heard after it were heard at neither shift.
+before it and the first one heard after it were unconfirmed at either
+shift: no piece matched them, often because Whisper didn't make them out.
 The break goes among those by the gap rules alone, so they may carry the
 wrong shift; with 5 or more, a second line names the stretch to check by
 eye.
@@ -154,8 +155,9 @@ server sends them.
   video, in SRT, VTT, ASS or SSA, never synced before, and not written from
   the audio.
 - With **Check subtitles this plugin synced again** on, subtitles this
-  plugin synced are checked once more: switching it on queues each one, and
-  **Check these titles** includes them. HolyArrs records a plugin's sync
+  plugin synced are checked once more: switching it on queues each one (in
+  batches of up to 250, the rest as the queue empties, so events keep their
+  room), and **Check these titles** includes them. HolyArrs records a plugin's sync
   like a person's, so the plugin keeps its own list (the newest 5,000) from
   version 1.2.0 on. Subtitles a person synced, or synced before 1.2.0, are
   never checked again. One found right (under the minimum shift) is left

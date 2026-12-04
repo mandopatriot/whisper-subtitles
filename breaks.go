@@ -889,8 +889,12 @@ func cutBetween(cues []Cue, last, first int, offA, offB int64, heardA map[int]bo
 	if offB > offA {
 		widest()
 	} else {
-		// A silent gap that takes the whole shrink leaves out no line.
-		none := func(m int) bool { return !slices.Contains(drops(m), true) }
+		// A silent gap that takes the whole shrink leaves out no line and
+		// cuts none short.
+		none := func(m int) bool {
+			gone, cut := dropsFor(cues, []SyncBreak{{0, offA}, {cues[m].StartMs, offB}}, scale)
+			return !slices.Contains(gone, true) && !slices.Contains(cut, true)
+		}
 		var silent []int
 		for _, m := range ms {
 			if none(m) {

@@ -65,10 +65,19 @@ type State struct {
 	// first, at most maxSynced: HolyArrs records a plugin's sync like a
 	// person's, so only this list tells them apart.
 	Synced []SyncedRow `json:"synced,omitempty"`
-	// RecheckQueued is set once the re-checks were queued for
-	// recheck_synced switched on, and cleared when it is off again.
+	// RecheckQueued is set when recheck_synced was switched on and its
+	// re-checks started, and cleared when it is off again. They are queued
+	// in batches (recheckBatch): Synced[RecheckNext:RecheckEnd] are still to
+	// queue. RecheckEnd is where the list ended when it was switched on, so
+	// rows the re-checks themselves create are not checked again.
 	RecheckQueued bool `json:"recheck_queued,omitempty"`
+	RecheckNext   int  `json:"recheck_next,omitempty"`
+	RecheckEnd    int  `json:"recheck_end,omitempty"`
 }
+
+// recheckBatch is how full the queue may get with re-checks: half of it, so
+// events still have room.
+const recheckBatch = maxPending / 2
 
 // maxSynced is how many synced subtitles are remembered.
 const maxSynced = 5000
@@ -86,6 +95,7 @@ func (s *State) recordSync(r SyncedRow) {
 	s.Synced = append(s.Synced, r)
 	if n := len(s.Synced) - maxSynced; n > 0 {
 		s.Synced = append([]SyncedRow(nil), s.Synced[n:]...)
+		s.RecheckNext, s.RecheckEnd = max(s.RecheckNext-n, 0), max(s.RecheckEnd-n, 0)
 	}
 }
 

@@ -504,6 +504,12 @@ func TestCutBetween(t *testing.T) {
 	if from, ok := cutBetween(ad, 1, 4, 0, -150000, nil, nil); !ok || from != 200000 {
 		t.Errorf("silent gap: %d %v", from, ok)
 	}
+	// A gap that only takes the shrink by cutting the line before it short
+	// is not a silent gap: the latest place keeping the heard line wins.
+	trim := []Cue{sec(0, 2), sec(3, 100), sec(200, 202), sec(203, 205), sec(206, 208)}
+	if from, ok := cutBetween(trim, 0, 4, 0, -150000, nil, nil); !ok || from == 200000 {
+		t.Errorf("gap that trims: %d %v", from, ok)
+	}
 
 	// Sound notes just before the break go with the part after.
 	cues = []Cue{sec(0, 2), sec(3, 5), sec(12, 14), sec(15, 17), sec(18, 19), sec(26, 28)}
@@ -652,7 +658,7 @@ func TestCheckAdGaps(t *testing.T) {
 	ads := []int64{150_000, 120_000, 180_000}
 	cues, place, at := adCut(79, []int64{25, 38, 51}, ads)
 	segs := segmentize(anchorsFor(candidates(cues), windowsOf(cutAV(cues, place, true, 79)), trues(12), 1, true), 12, fitMinShiftWordsMs)
-	if len(segs) == 4 {
+	if len(segs) >= 4 {
 		t.Fatalf("the usual windows already find all 4 parts (%v); the test needs parts too short for them", offsetsOf(segs))
 	}
 	r := breakRig(t, cues, place, true, 79)
@@ -674,6 +680,40 @@ func TestCheckAdGaps(t *testing.T) {
 	}
 	if n := r.av.calls; n <= 12 || n > 12+refineMaxWindows+3*breakMaxProbes {
 		t.Errorf("%d uploads", n)
+	}
+}
+
+// Extra windows that come back without word timings still count: they are
+// judged as the fit will time them, by phrases.
+func TestCheckAdGapsPhraseExtras(t *testing.T) {
+	cues, place, at := adCut(79, []int64{25, 38, 51}, []int64{150_000, 120_000, 180_000})
+	r := breakRig(t, cues, place, true, 79)
+	usual := map[int64]bool{}
+	for _, st := range media.WindowStarts(filmMs) {
+		usual[st] = true
+	}
+	hear := r.av.hearAt
+	r.av.hearAt = func(st int64) Transcript {
+		tr := hear(st)
+		if !usual[st] {
+			tr.Words = false
+			for i := range tr.Segments {
+				tr.Segments[i].Words = nil
+			}
+		}
+		return tr
+	}
+	if err := r.run(); err != nil {
+		t.Fatalf("%v\n%s", err, r.log)
+	}
+	f := r.syncBody(t)
+	if len(f.Breaks) != 3 {
+		t.Fatalf("sent %s\n%s", f, r.log)
+	}
+	for i, b := range f.Breaks {
+		if b.FromMS != cues[at[i]].StartMs {
+			t.Errorf("break %d at %d, want %d", i+1, b.FromMS, cues[at[i]].StartMs)
+		}
 	}
 }
 

@@ -127,7 +127,9 @@ func (k *checker) refine(ctx context.Context, who string, v video, t media.Track
 			if errors.Is(w.Err, errASRTimeout) {
 				return nil, w.Err
 			}
-			if w.Err == nil && heardIn(w, subLang) && len(anchorsFor(cands, []WindowText{w}, []bool{true}, ratio, words)) >= fitMinAnchors {
+			// Timed by words only when this window has them too, as the
+			// fit will time it.
+			if w.Err == nil && heardIn(w, subLang) && len(anchorsFor(cands, []WindowText{w}, []bool{true}, ratio, words && w.Tr.Words)) >= fitMinAnchors {
 				usable++
 			}
 			wins = append(wins, w)

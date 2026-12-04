@@ -146,28 +146,52 @@ func (a *app) ours() map[int64]bool {
 func (a *app) queueRechecks() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.queueRechecksLocked()
+}
+
+// queueRechecksLocked starts the re-checks when recheck_synced was switched
+// on, and queues the next batch of them while the queue is under
+// recheckBatch; finish calls it again as jobs end. a.mu must be held.
+func (a *app) queueRechecksLocked() {
 	switch {
 	case !a.set.RecheckSynced:
-		if a.st.RecheckQueued {
-			a.st.RecheckQueued = false
+		if a.st.RecheckQueued || a.st.RecheckNext != 0 || a.st.RecheckEnd != 0 {
+			a.st.RecheckQueued, a.st.RecheckNext, a.st.RecheckEnd = false, 0, 0
 			a.saveLocked()
 		}
 		return
-	case a.st.RecheckQueued:
-		return
 	case !a.set.Sync:
-		fmt.Fprintln(a.out, "recheck_synced: sync is off; nothing queued")
+		if !a.st.RecheckQueued {
+			fmt.Fprintln(a.out, "recheck_synced: sync is off; nothing queued")
+		}
 		return
+	case !a.st.RecheckQueued:
+		a.st.RecheckQueued, a.st.RecheckNext, a.st.RecheckEnd = true, 0, len(a.st.Synced)
+	}
+	if a.st.RecheckNext >= a.st.RecheckEnd {
+		return
+	}
+	// A title already waiting for a check_titles run checks these rows too.
+	whole := map[int64]bool{}
+	for _, j := range a.st.Pending {
+		if j.wholeTitle() {
+			whole[j.TitleID] = true
+		}
 	}
 	n := 0
-	for _, r := range a.st.Synced {
-		if d := a.st.push(Job{TitleID: r.TitleID, FileID: r.FileID, Path: r.Path, Manual: true, Again: true}); d != nil {
-			fmt.Fprintf(a.out, "queue full: dropped %s\n", d)
+	for ; a.st.RecheckNext < a.st.RecheckEnd && len(a.st.Pending) < recheckBatch; a.st.RecheckNext++ {
+		r := a.st.Synced[a.st.RecheckNext]
+		if whole[r.TitleID] {
+			continue
 		}
+		a.st.push(Job{TitleID: r.TitleID, FileID: r.FileID, Path: r.Path, Manual: true, Again: true})
 		n++
 	}
-	a.st.RecheckQueued = true
-	fmt.Fprintf(a.out, "recheck_synced: queued %d subtitles this plugin synced\n", n)
+	if left := a.st.RecheckEnd - a.st.RecheckNext; left > 0 {
+		fmt.Fprintf(a.out, "recheck_synced: queued %d subtitles this plugin synced, %d more as the queue empties\n", n, left)
+	} else {
+		fmt.Fprintf(a.out, "recheck_synced: queued %d subtitles this plugin synced\n", n)
+	}
 	a.saveLocked()
 }
 
@@ -239,6 +263,7 @@ func (a *app) finish(j Job, stopped bool, retries []Job) {
 		return
 	}
 	a.st.done(j)
+	a.queueRechecksLocked()
 	for _, r := range retries {
 		r.Tries = j.Tries + 1
 		if r.Tries > maxRetries || r.Tries > len(a.retryWaits) {
