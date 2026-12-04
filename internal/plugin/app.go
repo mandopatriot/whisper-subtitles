@@ -1,4 +1,5 @@
-// Command whisper-subtitles is a HolyArrs plugin with two jobs, sharing the
+// Package plugin implements the Whisper Subtitles plugin for HolyArrs (the
+// command in the repository root runs Main). It has two jobs, sharing the
 // owner's Whisper server one upload at a time.
 //
 // As a subtitle site (sources.subtitles) it offers a subtitle for each
