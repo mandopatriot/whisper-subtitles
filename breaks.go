@@ -498,7 +498,7 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 			case wins[w].Err == nil && heardIn(wins[w], subLang):
 				heardSpans = append(heardSpans, [2]float64{float64(wins[w].BaseMs), float64(wins[w].BaseMs + durMs)})
 				heardWins = append(heardWins, wins[w])
-			case silent(wins[w]):
+			case noSureSpeech(wins[w]):
 				heardSpans = append(heardSpans, [2]float64{float64(wins[w].BaseMs), float64(wins[w].BaseMs + durMs)})
 			}
 		}
@@ -598,12 +598,15 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 				na, nb, other = add(anchorsFor(r.cands, []WindowText{w}, []bool{true}, r.k, r.words))
 				heardSpans = append(heardSpans, [2]float64{float64(w.BaseMs), float64(w.BaseMs + durMs)})
 				heardWins = append(heardWins, w)
-			case silent(w):
+			case noSureSpeech(w):
 				heardSpans = append(heardSpans, [2]float64{float64(w.BaseMs), float64(w.BaseMs + durMs)})
 			}
-			if silent(w) {
+			switch {
+			case silent(w):
 				k.logf("%s: heard no speech", name)
-			} else {
+			case noSureSpeech(w):
+				k.logf("%s: heard no speech in a language Whisper is sure of (%s %.2f)", name, w.Tr.Language, w.Tr.Probability)
+			default:
 				k.logf("%s: heard %d lines at %+d ms, %d at %+d ms, %d at neither", name, na, a.OffsetMs, nb, b.OffsetMs, len(other))
 			}
 			switch n, at := thirdShift(other, a.raw, b.raw); {
@@ -793,6 +796,16 @@ func thirdShift(xs []anchor, a, b float64) (int, int64) {
 // can't be sure of the language with nothing said, so heardIn would miss it.
 func silent(w WindowText) bool {
 	return w.Err == nil && len(w.Tr.Segments) == 0
+}
+
+// noSureSpeech says whether a window got an answer and heard no speech in a
+// language Whisper is sure of: silence, or sound such as music or a battle
+// that Whisper writes down as something but can't place in a language. It
+// is heard as well: no line of the subtitle is said there. Speech Whisper
+// is sure is another language is not (heardIn and this are both false), so
+// a stretch in another language is never taken for one where nothing is said.
+func noSureSpeech(w WindowText) bool {
+	return silent(w) || w.Err == nil && w.Tr.Probability < fitLangProbMin
 }
 
 // heardIn says whether a probe window heard the subtitle's language, as

@@ -102,7 +102,9 @@ halving the stretch each time, until the pieces have heard the whole stretch
 between the last line heard at one shift and the first heard at the next.
 When a piece in the middle hears nothing new, the next one listens to the
 widest stretch not heard yet, from its start. A piece that hears no speech
-at all counts as heard: nothing is said there at either shift. It uses up
+at all, or only sound such as music or a battle that Whisper can't place in
+a language, counts as heard: nothing is said there at either shift. Speech
+Whisper is sure is another language doesn't. It uses up
 to 5 pieces for one break, or, for a longer quiet stretch, enough to hear
 all of it plus one, at most 12. Where the video has a scene the subtitle
 lacks, the break goes in the widest gap between the lines there. Where the
