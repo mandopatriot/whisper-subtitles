@@ -490,9 +490,12 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 		var heardSpans [][2]float64
 		var heardWins []WindowText
 		for w := a.LastWin; w <= b.FirstWin; w++ {
-			if wins[w].Err == nil && heardIn(wins[w], subLang) {
+			switch {
+			case wins[w].Err == nil && heardIn(wins[w], subLang):
 				heardSpans = append(heardSpans, [2]float64{float64(wins[w].BaseMs), float64(wins[w].BaseMs + durMs)})
 				heardWins = append(heardWins, wins[w])
+			case silent(wins[w]):
+				heardSpans = append(heardSpans, [2]float64{float64(wins[w].BaseMs), float64(wins[w].BaseMs + durMs)})
 			}
 		}
 		covered := func(from, to float64) bool {
@@ -578,12 +581,19 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 			}
 			var na, nb int
 			var other []anchor
-			if w.Err == nil && heardIn(w, subLang) {
+			switch {
+			case w.Err == nil && heardIn(w, subLang):
 				na, nb, other = add(anchorsFor(r.cands, []WindowText{w}, []bool{true}, r.k, r.words))
 				heardSpans = append(heardSpans, [2]float64{float64(w.BaseMs), float64(w.BaseMs + durMs)})
 				heardWins = append(heardWins, w)
+			case silent(w):
+				heardSpans = append(heardSpans, [2]float64{float64(w.BaseMs), float64(w.BaseMs + durMs)})
 			}
-			k.logf("%s: heard %d lines at %+d ms, %d at %+d ms, %d at neither", name, na, a.OffsetMs, nb, b.OffsetMs, len(other))
+			if silent(w) {
+				k.logf("%s: heard no speech", name)
+			} else {
+				k.logf("%s: heard %d lines at %+d ms, %d at %+d ms, %d at neither", name, na, a.OffsetMs, nb, b.OffsetMs, len(other))
+			}
 			switch n, at := thirdShift(other, a.raw, b.raw); {
 			case n > 0:
 				return nil, rule("break %d: the probe at %s heard %d lines at a third shift, %+d ms", s, srtStamp(start), n, at)
@@ -764,6 +774,13 @@ func thirdShift(xs []anchor, a, b float64) (int, int64) {
 		return 0, 0
 	}
 	return n, int64(math.Round(m/10) * 10)
+}
+
+// silent says whether a window got an answer and Whisper heard no speech in
+// it. Silence is heard too: no line is said there at any shift. Whisper
+// can't be sure of the language with nothing said, so heardIn would miss it.
+func silent(w WindowText) bool {
+	return w.Err == nil && len(w.Tr.Segments) == 0
 }
 
 // heardIn says whether a probe window heard the subtitle's language, as

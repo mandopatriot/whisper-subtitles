@@ -711,3 +711,48 @@ func TestRefineStarts(t *testing.T) {
 		t.Errorf("no room: %v", s)
 	}
 }
+
+// A break in a stretch with no speech at all, such as a battle with no
+// lines: Whisper answers the probes there with nothing and no sure
+// language. The silence counts as heard, so the break is placed rather
+// than left alone for having no new place to listen.
+func TestCheckBreakSilentStretch(t *testing.T) {
+	cues, two := grown(83, 700, 2000, 4500)
+	q0, q1 := cues[680].StartMs, cues[720].StartMs
+	place := func(ms int64) (float64, bool) {
+		if ms >= q0 && ms < q1 {
+			return 0, false
+		}
+		return two(ms)
+	}
+	r := breakRig(t, cues, place, true, 83)
+	hear := r.av.hearAt
+	r.av.hearAt = func(st int64) Transcript {
+		tr := hear(st)
+		if len(tr.Segments) == 0 {
+			tr.Language, tr.Probability = "nn", 0.2
+		}
+		return tr
+	}
+	if err := r.run(); err != nil {
+		t.Fatalf("%v\n%s", err, r.log)
+	}
+	f := r.syncBody(t)
+	if len(f.Breaks) != 1 || abs64(f.OffsetMS-2000) > 40 || abs64(f.Breaks[0].OffsetMS-6500) > 40 {
+		t.Fatalf("sent %s\n%s", f, r.log)
+	}
+	if !strings.Contains(r.log.String(), "heard no speech") {
+		t.Errorf("log %s", r.log)
+	}
+	// The break falls among the unsaid lines, at the widest gap there
+	// (the 3 s scene gap before line 700).
+	if f.Breaks[0].FromMS != cues[700].StartMs {
+		t.Errorf("break at %d, want %d", f.Breaks[0].FromMS, cues[700].StartMs)
+	}
+}
+
+func TestSilent(t *testing.T) {
+	if !silent(WindowText{}) || silent(WindowText{Err: errASRLost}) || silent(WindowText{Tr: Transcript{Segments: []Segment{{Text: "hi"}}}}) {
+		t.Error("silent")
+	}
+}
