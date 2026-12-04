@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -117,7 +118,11 @@ func (k *checker) check(ctx context.Context, c Candidate, loc Located) error {
 	if !ch.Untagged {
 		lang = media.BaseLanguage(ch.Track.Language)
 	}
-	wins, err := k.listen(ctx, c.String(), v, ch.Track, lang)
+	durMs, err := windowDur(ch.Track)
+	if err != nil {
+		return err
+	}
+	wins, err := k.listen(ctx, c.String(), v, ch.Track, lang, durMs)
 	if err != nil {
 		return err
 	}
@@ -133,6 +138,11 @@ func (k *checker) check(ctx context.Context, c Candidate, loc Located) error {
 		return fmt.Errorf("%w: %s", errRule, r)
 	}
 	fix := SyncFix{OffsetMS: r.OffsetMs, FromFPS: r.FromFPS, ToFPS: r.ToFPS}
+	if len(r.Segments) > 1 {
+		if fix.Breaks, err = k.placeBreaks(ctx, c.String(), v, ch.Track, lang, c.Language, durMs, cues, wins, r); err != nil {
+			return err
+		}
+	}
 	if err := k.unchanged(ctx, c, loc, sum); err != nil {
 		return err
 	}
@@ -145,6 +155,12 @@ func (k *checker) check(ctx context.Context, c Candidate, loc Located) error {
 		return fmt.Errorf("sync %s: %w", fix, err)
 	}
 	k.logf("%s: synced %s, now subtitle %d: %s", c, fix, nr.ID, r)
+	if len(fix.Breaks) > 0 {
+		// HolyArrs counts, for each break, the lines it left out and cut short.
+		if b, err := json.Marshal(nr.Sync["breaks"]); err == nil && nr.Sync["breaks"] != nil {
+			k.logf("%s: HolyArrs's breaks: %s", c, b)
+		}
+	}
 	return nil
 }
 
@@ -167,18 +183,24 @@ func lostWindows(wins []WindowText) (n int, first error) {
 	return n, first
 }
 
-// listen sends the windows of track t to Whisper and returns what it heard
-// in each. A window too short, empty or failed counts as failed; an upload
-// that got no answer in time ends the check, since the server may be stuck.
-func (k *checker) listen(ctx context.Context, who string, v video, t media.Track, lang string) ([]WindowText, error) {
+// windowDur is how long a window of track t is: media.WindowMs, or less
+// when the track's bitrate would fill an upload sooner.
+func windowDur(t media.Track) (int64, error) {
 	durMs := int64(media.WindowMs)
 	if t.BPS > 0 {
 		durMs = min(durMs, uploadCapBytes*8*1000/t.BPS)
 	}
 	if durMs < minWindowMs {
-		return nil, fmt.Errorf("%w: the %s audio track runs at %d kb/s, so a %d MiB upload holds under %d s",
+		return 0, fmt.Errorf("%w: the %s audio track runs at %d kb/s, so a %d MiB upload holds under %d s",
 			errRule, t.CodecID, t.BPS/1000, uploadCapBytes>>20, minWindowMs/1000)
 	}
+	return durMs, nil
+}
+
+// listen sends the windows of track t to Whisper and returns what it heard
+// in each. A window too short, empty or failed counts as failed; an upload
+// that got no answer in time ends the check, since the server may be stuck.
+func (k *checker) listen(ctx context.Context, who string, v video, t media.Track, lang string, durMs int64) ([]WindowText, error) {
 	starts := media.WindowStarts(v.Duration())
 	if len(starts) == 0 {
 		return nil, fmt.Errorf("%w: the video's duration is unknown", errRule)

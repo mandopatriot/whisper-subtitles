@@ -90,57 +90,73 @@ func hearWords(cues []Cue, lengthMs int64, k, b float64, lang string, seed uint6
 
 func hearAs(cues []Cue, lengthMs int64, k, b float64, lang string, seed uint64, words bool) []WindowText {
 	r := lcg(seed)
+	at := func(ms int64) (float64, bool) { return k*float64(ms) + b, true }
 	var wins []WindowText
 	for _, base := range media.WindowStarts(lengthMs) {
-		w := WindowText{BaseMs: base, Tr: Transcript{Language: lang, Probability: 0.98, Duration: 90, Words: words}}
-		for ci := 0; ci < len(cues); ci++ {
-			at := k*float64(cues[ci].StartMs) + b - float64(base)
-			if at < 0 || at >= 90000 {
-				continue
+		wins = append(wins, hearWindow(cues, base, at, lang, &r, words))
+	}
+	return wins
+}
+
+// hearWindow is one window from base: cue i is said at place(its start), in
+// video ms, or not at all when place says no (a line of a scene the video
+// lacks).
+func hearWindow(cues []Cue, base int64, place func(ms int64) (float64, bool), lang string, r *lcg, words bool) WindowText {
+	w := WindowText{BaseMs: base, Tr: Transcript{Language: lang, Probability: 0.98, Duration: 90, Words: words}}
+	for ci := 0; ci < len(cues); ci++ {
+		v, ok := place(cues[ci].StartMs)
+		if !ok {
+			continue
+		}
+		at := v - float64(base)
+		if at < 0 || at >= 90000 {
+			continue
+		}
+		text := cues[ci].Text
+		type spoken struct {
+			word string
+			at   float64 // seconds into the window
+		}
+		var said []spoken
+		say := func(c Cue) {
+			cv, _ := place(c.StartMs)
+			t0 := (cv - float64(base)) / 1000
+			for j, f := range strings.Fields(c.Text) {
+				said = append(said, spoken{f, t0 + 0.3*float64(j) + r.float()*0.06 - 0.03})
 			}
-			text := cues[ci].Text
-			type spoken struct {
-				word string
-				at   float64 // seconds into the window
-			}
-			var said []spoken
-			say := func(c Cue) {
-				t0 := (k*float64(c.StartMs) + b - float64(base)) / 1000
-				for j, f := range strings.Fields(c.Text) {
-					said = append(said, spoken{f, t0 + 0.3*float64(j) + r.float()*0.06 - 0.03})
-				}
-			}
-			say(cues[ci])
-			if r.next()%5 == 0 && ci+1 < len(cues) {
+		}
+		say(cues[ci])
+		if r.next()%5 == 0 && ci+1 < len(cues) {
+			// Only lines said back to back are heard as one segment.
+			if nv, ok := place(cues[ci+1].StartMs); ok && nv-v < 6000 {
 				text += " " + cues[ci+1].Text
 				ci++
 				say(cues[ci])
 			}
-			if r.next()%6 == 0 {
-				f := strings.Fields(text)
-				f[0], f[len(f)-1] = "squirrel", "mumble"
-				text = strings.Join(f, " ")
-				said[0].word, said[len(said)-1].word = "squirrel", "mumble"
-			}
-			start := math.Round(at/1000) + (r.float()*1.2 - 0.6)
-			seg := Segment{Start: max(0, start), End: start + 2, Text: text}
-			if words {
-				for _, sp := range said {
-					seg.Words = append(seg.Words, Word{Start: max(0, sp.at), End: max(0, sp.at) + 0.25, Word: " " + sp.word})
-				}
-			}
-			w.Tr.Segments = append(w.Tr.Segments, seg)
-			if r.next()%7 == 0 {
-				filler := Segment{Start: start + 2, End: start + 3, Text: "you"}
-				if words {
-					filler.Words = []Word{{Start: start + 2, End: start + 2.2, Word: " you"}}
-				}
-				w.Tr.Segments = append(w.Tr.Segments, filler)
+		}
+		if r.next()%6 == 0 {
+			f := strings.Fields(text)
+			f[0], f[len(f)-1] = "squirrel", "mumble"
+			text = strings.Join(f, " ")
+			said[0].word, said[len(said)-1].word = "squirrel", "mumble"
+		}
+		start := math.Round(at/1000) + (r.float()*1.2 - 0.6)
+		seg := Segment{Start: max(0, start), End: start + 2, Text: text}
+		if words {
+			for _, sp := range said {
+				seg.Words = append(seg.Words, Word{Start: max(0, sp.at), End: max(0, sp.at) + 0.25, Word: " " + sp.word})
 			}
 		}
-		wins = append(wins, w)
+		w.Tr.Segments = append(w.Tr.Segments, seg)
+		if r.next()%7 == 0 {
+			filler := Segment{Start: start + 2, End: start + 3, Text: "you"}
+			if words {
+				filler.Words = []Word{{Start: start + 2, End: start + 2.2, Word: " you"}}
+			}
+			w.Tr.Segments = append(w.Tr.Segments, filler)
+		}
 	}
-	return wins
+	return w
 }
 
 const filmMs = 100 * 60_000
@@ -226,9 +242,16 @@ func TestFitRefusals(t *testing.T) {
 			}
 			return w
 		}(), "only 3 of 12"},
-		{"split windows", func() []WindowText {
+		// Two shifts taking turns, never three windows in a row: no part,
+		// so no break, and too few windows agree on one offset. (Six and
+		// six in a row is a break: breaks_test.go.)
+		{"alternating windows", func() []WindowText {
 			a, b := hear(cues, filmMs, 1, 2000, "en", 1), hear(cues, filmMs, 1, -5000, "en", 1)
-			return append(a[:6:6], b[6:]...)
+			w := append([]WindowText(nil), a...)
+			for i := 1; i < len(w); i += 2 {
+				w[i] = b[i]
+			}
+			return w
 		}(), "agree"},
 		{"no matching text", hear(film(99, filmMs), filmMs, 1, 2500, "en", 1), "matched lines"},
 		{"failed uploads", func() []WindowText {

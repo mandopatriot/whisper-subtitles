@@ -1,0 +1,309 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"testing"
+
+	"whisper-subtitles/media"
+)
+
+// sceneGap widens the gap before cue m by ms, as at a change of scene: every
+// line from m on starts and ends that much later in the subtitle.
+func sceneGap(cues []Cue, m int, ms int64) {
+	for i := m; i < len(cues); i++ {
+		cues[i].StartMs += ms
+		cues[i].EndMs += ms
+	}
+}
+
+// cutAV is a video of another cut than the subtitle: line i is said at
+// place(its start), or not at all. Every window, probes included, is heard
+// from place.
+func cutAV(cues []Cue, place func(int64) (float64, bool), words bool, seed uint64) *fakeAV {
+	f := &fakeAV{dur: filmMs, tracks: []media.Track{engTrack()}, heard: map[int64]Transcript{}}
+	f.hearAt = func(start int64) Transcript {
+		r := lcg(seed + uint64(start))
+		return hearWindow(cues, start, place, "en", &r, words).Tr
+	}
+	return f
+}
+
+// windowsOf hears the plugin's usual windows of av.
+func windowsOf(av *fakeAV) []WindowText {
+	var wins []WindowText
+	for _, st := range media.WindowStarts(filmMs) {
+		wins = append(wins, WindowText{BaseMs: st, Tr: av.hearAt(st)})
+	}
+	return wins
+}
+
+// anchorsAt makes n anchors per window at the given shifts; NaN leaves a
+// window with too few to count.
+func anchorsAt(shifts ...float64) []anchor {
+	var out []anchor
+	for w, b := range shifts {
+		if math.IsNaN(b) {
+			continue
+		}
+		for j := range 5 {
+			out = append(out, anchor{window: w, d: b + float64(j*20-40)})
+		}
+	}
+	return out
+}
+
+func offsetsOf(segs []fitSegment) []int64 {
+	var out []int64
+	for _, g := range segs {
+		out = append(out, g.OffsetMs)
+	}
+	return out
+}
+
+func TestSegmentize(t *testing.T) {
+	if breakMinWindows != 3 || maxBreaks != 50 || maxShiftMs != 3_600_000 || gapAfterMs != 84 {
+		t.Fatal("3 windows to a part; HolyArrs's 50 breaks, an hour and 84 ms")
+	}
+	nan := math.NaN()
+	for _, c := range []struct {
+		name     string
+		shifts   []float64
+		minShift int64
+		want     []int64
+	}{
+		{"one shift", []float64{2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000}, 1000, []int64{2000}},
+		{"six and six", []float64{2000, 2000, 2000, 2000, 2000, 2000, 6500, 6500, 6500, 6500, 6500, 6500}, 1000, []int64{2000, 6500}},
+		{"one noisy window in the first part", []float64{2000, 2000, 9000, 2000, 2000, 2000, 6500, 6500, 6500, 6500, 6500, 6500}, 1000, []int64{2000, 6500}},
+		{"one noisy window is never a part", []float64{2000, 2000, 2000, 2000, 2000, -7000, 2000, 2000, 2000, 2000, 2000, 2000}, 1000, []int64{2000}},
+		{"two windows are never a part", []float64{2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 6500, 6500}, 1000, []int64{2000}},
+		{"windows without lines are skipped", []float64{2000, nan, 2000, 2000, nan, 6500, 6500, nan, 6500, 6500, 6500, 6500}, 1000, []int64{2000, 6500}},
+		{"three parts", []float64{0, 0, 0, 0, 4500, 4500, 4500, 4500, -500, -500, -500, -500}, 300, []int64{0, 4500, -500}},
+		{"a jump under the phrase minimum is no break", []float64{2000, 2000, 2000, 2000, 2000, 2000, 2700, 2700, 2700, 2700, 2700, 2700}, 1000, []int64{2350}},
+		{"but over the word minimum is", []float64{2000, 2000, 2000, 2000, 2000, 2000, 2700, 2700, 2700, 2700, 2700, 2700}, 300, []int64{2000, 2700}},
+		{"shifts under the minimum are 0", []float64{200, 200, 200, 200, 200, 200, 5200, 5200, 5200, 5200, 5200, 5200}, 300, []int64{0, 5200}},
+		{"both under the minimum: one part at 0", []float64{250, 250, 250, 250, 250, 250, -250, -250, -250, -250, -250, -250}, 300, []int64{0}},
+	} {
+		got := offsetsOf(segmentize(anchorsAt(c.shifts...), len(c.shifts), c.minShift))
+		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("%s: parts %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// grown is a subtitle for a shorter cut: from cue m on the video has
+// growMs more, such as a scene the extended cut adds.
+func grown(seed uint64, m int, base, growMs float64) ([]Cue, func(int64) (float64, bool)) {
+	cues := film(seed, filmMs)
+	sceneGap(cues, m, 3000)
+	cut := cues[m].StartMs
+	return cues, func(ms int64) (float64, bool) {
+		if ms < cut {
+			return float64(ms) + base, true
+		}
+		return float64(ms) + base + growMs, true
+	}
+}
+
+func TestFitBreaksExtendedCut(t *testing.T) {
+	for _, words := range []bool{false, true} {
+		cues, place := grown(41, 700, 2000, 4500)
+		r := fitSubtitle(cues, "en", windowsOf(cutAV(cues, place, words, 41)))
+		tol := int64(150)
+		if words {
+			tol = 40
+		}
+		if !r.Sync || len(r.Segments) != 2 || abs64(r.Segments[0].OffsetMs-2000) > tol || abs64(r.Segments[1].OffsetMs-6500) > tol {
+			t.Fatalf("words %v: %s", words, r)
+		}
+		if r.OffsetMs != r.Segments[0].OffsetMs || !strings.Contains(r.String(), "shifts +") {
+			t.Errorf("words %v: %s", words, r)
+		}
+	}
+}
+
+// One window heard at another shift is noise: one offset, no break.
+func TestFitNoisyWindowIsNoBreak(t *testing.T) {
+	cues := film(43, filmMs)
+	wins := hear(cues, filmMs, 1, 2000, "en", 43)
+	wins[4] = hear(cues, filmMs, 1, 9000, "en", 43)[4]
+	r := fitSubtitle(cues, "en", wins)
+	if !r.Sync || len(r.Segments) > 1 || abs64(r.OffsetMs-2000) > 150 {
+		t.Fatalf("%s", r)
+	}
+}
+
+func breakRig(t *testing.T, cues []Cue, place func(int64) (float64, bool), words bool, seed uint64) *checkRig {
+	t.Helper()
+	return newRig(t, cutAV(cues, place, words, seed), cues)
+}
+
+// An extended cut: the break goes at the scene change, found with probe
+// windows, and the shifts on each side are the ones heard.
+func TestCheckBreakExtendedCut(t *testing.T) {
+	for _, words := range []bool{false, true} {
+		cues, place := grown(47, 700, 2000, 4500)
+		r := breakRig(t, cues, place, words, 47)
+		if err := r.run(); err != nil {
+			t.Fatalf("words %v: %v\n%s", words, err, r.log)
+		}
+		f := r.syncBody(t)
+		if len(f.Breaks) != 1 || f.Breaks[0].FromMS != cues[700].StartMs {
+			t.Fatalf("words %v: sent %s, want one break at %d\n%s", words, f, cues[700].StartMs, r.log)
+		}
+		if abs64(f.OffsetMS-2000) > 150 || abs64(f.Breaks[0].OffsetMS-6500) > 150 {
+			t.Errorf("words %v: sent %s", words, f)
+		}
+		if !strings.Contains(r.log.String(), "probe 1 at") || !strings.Contains(r.log.String(), "break 1 from ") {
+			t.Errorf("words %v: log %s", words, r.log)
+		}
+		if r.av.calls > len(media.WindowStarts(filmMs))+breakMaxProbes {
+			t.Errorf("words %v: %d uploads", words, r.av.calls)
+		}
+		r.noWindowFiles(t)
+	}
+}
+
+// A subtitle with a scene the video cut: the shift shrinks, and the break
+// goes after that scene, so HolyArrs leaves out its lines and no others.
+func TestCheckBreakCutScene(t *testing.T) {
+	for _, words := range []bool{false, true} {
+		cues := film(53, filmMs)
+		const m, extra = 700, 12
+		sceneGap(cues, m, 3000)
+		sceneGap(cues, m+extra, 3000)
+		removed := cues[m+extra].StartMs - cues[m].StartMs
+		place := func(ms int64) (float64, bool) {
+			switch {
+			case ms < cues[m].StartMs:
+				return float64(ms) + 3000, true
+			case ms < cues[m+extra].StartMs:
+				return 0, false // the scene the video cut
+			}
+			return float64(ms) + 3000 - float64(removed), true
+		}
+		r := breakRig(t, cues, place, words, 53)
+		if err := r.run(); err != nil {
+			t.Fatalf("words %v: %v\n%s", words, err, r.log)
+		}
+		f := r.syncBody(t)
+		if len(f.Breaks) != 1 || f.Breaks[0].FromMS != cues[m+extra].StartMs {
+			t.Fatalf("words %v: sent %s, want the break at %d, after the cut scene\n%s", words, f, cues[m+extra].StartMs, r.log)
+		}
+		gone, _ := dropsFor(cues, append([]SyncBreak{{0, f.OffsetMS}}, f.Breaks...))
+		for i, g := range gone {
+			if g != (i >= m && i < m+extra) {
+				t.Errorf("words %v: line %d left out %v", words, i, g)
+			}
+		}
+		if !strings.Contains(r.log.String(), fmt.Sprintf("will leave out %d lines", extra)) {
+			t.Errorf("words %v: log %s", words, r.log)
+		}
+	}
+}
+
+// Two breaks: an added scene, then a cut one.
+func TestCheckTwoBreaks(t *testing.T) {
+	cues := film(59, filmMs)
+	const a, b = 500, 1000
+	sceneGap(cues, a, 3000)
+	sceneGap(cues, b, 3000)
+	place := func(ms int64) (float64, bool) {
+		switch {
+		case ms < cues[a].StartMs:
+			return float64(ms), true
+		case ms < cues[b].StartMs:
+			return float64(ms) + 4500, true
+		}
+		return float64(ms) - 500, true
+	}
+	r := breakRig(t, cues, place, true, 59)
+	if err := r.run(); err != nil {
+		t.Fatalf("%v\n%s", err, r.log)
+	}
+	f := r.syncBody(t)
+	if f.OffsetMS != 0 || len(f.Breaks) != 2 || f.Breaks[0].FromMS != cues[a].StartMs || f.Breaks[1].FromMS != cues[b].StartMs ||
+		abs64(f.Breaks[0].OffsetMS-4500) > 40 || abs64(f.Breaks[1].OffsetMS+500) > 40 {
+		t.Fatalf("sent %s\n%s", f, r.log)
+	}
+}
+
+// A probe heard at a third shift leaves the subtitle alone; a probe lost to
+// the connection is a cut-off check, tried again later.
+func TestCheckBreakProbeRefusals(t *testing.T) {
+	cues, two := grown(61, 700, 2000, 4500)
+	// The middle stretch around the cut is heard 20 s off.
+	mid0, mid1 := cues[650].StartMs, cues[750].StartMs
+	third := func(ms int64) (float64, bool) {
+		if ms >= mid0 && ms < mid1 {
+			return float64(ms) + 20000, true
+		}
+		return two(ms)
+	}
+	r := breakRig(t, cues, third, true, 61)
+	if err := r.run(); !errors.Is(err, errRule) || !strings.Contains(err.Error(), "third shift") {
+		t.Errorf("third shift: %v\n%s", err, r.log)
+	}
+	r.noSync(t)
+
+	r = breakRig(t, cues, two, true, 61)
+	n := len(media.WindowStarts(filmMs))
+	r.av.onCall = func(k int) error {
+		if k == n+1 {
+			return fmt.Errorf("%w: reset", errASRLost)
+		}
+		return nil
+	}
+	if err := r.run(); !errors.Is(err, errCutOff) || errors.Is(err, errRule) {
+		t.Errorf("lost probe: %v", err)
+	}
+	r.noSync(t)
+}
+
+// The request: one offset is sent as before, with no breaks key.
+func TestSyncFixBody(t *testing.T) {
+	b, _ := json.Marshal(SyncFix{OffsetMS: 2000})
+	if string(b) != `{"offset_ms":2000}` {
+		t.Errorf("one offset: %s", b)
+	}
+	b, _ = json.Marshal(SyncFix{OffsetMS: 2000, Breaks: []SyncBreak{{FromMS: 2_100_000, OffsetMS: 6500}}})
+	if string(b) != `{"offset_ms":2000,"breaks":[{"from_ms":2100000,"offset_ms":6500}]}` {
+		t.Errorf("breaks: %s", b)
+	}
+}
+
+// dropsFor gives what HolyArrs's TestBreaksShrinkingShiftDropsAndTrims says:
+// a 5 s recap the video cut, +1 s before and -4 s from 0:25.
+func TestDropsForMatchesHolyArrs(t *testing.T) {
+	sec := func(a, b float64) Cue { return Cue{StartMs: int64(a * 1000), EndMs: int64(b * 1000)} }
+	cues := []Cue{sec(10, 12), sec(18, 21), sec(21.5, 23), sec(23.5, 24.9), sec(25, 27), sec(30, 31)}
+	gone, cut := dropsFor(cues, []SyncBreak{{0, 1000}, {25000, -4000}})
+	if fmt.Sprint(gone) != "[false false true true false false]" || fmt.Sprint(cut) != "[false true false false false false]" {
+		t.Errorf("gone %v, cut %v", gone, cut)
+	}
+	// A growing shift leaves everything.
+	gone, cut = dropsFor(cues, []SyncBreak{{0, 0}, {20000, 30000}})
+	if fmt.Sprint(gone, cut) != fmt.Sprint(make([]bool, 6), make([]bool, 6)) {
+		t.Errorf("growing: gone %v, cut %v", gone, cut)
+	}
+}
+
+// The widest gap wins, unless a break there would leave out a heard line.
+func TestCutBetween(t *testing.T) {
+	sec := func(a, b float64) Cue { return Cue{StartMs: int64(a * 1000), EndMs: int64(b * 1000)} }
+	cues := []Cue{sec(0, 2), sec(3, 5), sec(12, 14), sec(15, 17), sec(18, 19), sec(26, 28)}
+	if from, ok := cutBetween(cues, 1, 5, 0, 4000, nil); !ok || from != 12000 {
+		t.Errorf("growing: %d %v", from, ok)
+	}
+	// Shrinking by 9 s: at 0:12 the heard line at 0:03 would land after
+	// 0:12-9 s and be left out, so the break goes at 0:26.
+	if from, ok := cutBetween(cues, 1, 5, 0, -9000, map[int]bool{1: true}); !ok || from != 26000 {
+		t.Errorf("shrinking: %d %v", from, ok)
+	}
+	if _, ok := cutBetween(cues, 1, 2, 0, -9000, map[int]bool{1: true}); ok {
+		t.Error("no place that keeps the heard line")
+	}
+}
