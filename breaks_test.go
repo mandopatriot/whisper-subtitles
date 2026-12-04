@@ -707,12 +707,14 @@ func TestCheckAdGapsPhraseExtras(t *testing.T) {
 		t.Fatalf("%v\n%s", err, r.log)
 	}
 	f := r.syncBody(t)
-	if len(f.Breaks) != 3 {
+	if len(f.Breaks) != 3 || abs64(f.OffsetMS) > 150 {
 		t.Fatalf("sent %s\n%s", f, r.log)
 	}
+	// With phrase timings in the mix the fit times by phrases: 150 ms.
+	want := []int64{-150_000, -270_000, -450_000}
 	for i, b := range f.Breaks {
-		if b.FromMS != cues[at[i]].StartMs {
-			t.Errorf("break %d at %d, want %d", i+1, b.FromMS, cues[at[i]].StartMs)
+		if b.FromMS != cues[at[i]].StartMs || abs64(b.OffsetMS-want[i]) > 150 {
+			t.Errorf("break %d: %+v, want from %d at %d", i+1, b, cues[at[i]].StartMs, want[i])
 		}
 	}
 }
