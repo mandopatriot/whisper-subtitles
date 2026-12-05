@@ -218,23 +218,39 @@ func TestBuildSRTWrapAndMinimum(t *testing.T) {
 	if cueGapMs != 84 {
 		t.Fatalf("cueGapMs %d: must match HolyArrs's subtext.MinGapMS (84)", cueGapMs)
 	}
-	if cues[1].EndMs != 3816 {
-		t.Errorf("short cue ends at %d, want 3816 (lengthened, then 84 ms before the next)", cues[1].EndMs)
+	// "Short." can't last a second before "Next." starts, and both fit one
+	// cue: they are one.
+	if len(cues) != 2 || cues[1].Text != "Short. Next." || cues[1].StartMs != 3200 || cues[1].EndMs != 5000 {
+		t.Errorf("cues %+v, want the short line joined to the next", cues)
 	}
 }
 
 // Whisper's own gaps under 84 ms are widened to 84, as HolyArrs's cleanup
-// would; a cue with no room for the gap ends where the next starts.
+// would. Lines that follow each other within a second are joined when they
+// fit one cue; two that don't keep the gap, the next starting a little later.
 func TestBuildSRTGap(t *testing.T) {
+	if cueShortMs != 250 {
+		t.Fatal("a line shows at least 250 ms before the next")
+	}
 	b, _, err := buildSRT([]tSeg{seg(0, 1920, "One line."), seg(2000, 3000, "Two lines."), seg(3030, 3050, "Three."), seg(3060, 4500, "Four.")}, 60_000)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cues := parseSRTBack(t, b)
-	for i, want := range []int64{1916, 2946, 3060} {
-		if cues[i].EndMs != want {
-			t.Errorf("cue %d ends at %d, want %d", i+1, cues[i].EndMs, want)
-		}
+	if len(cues) != 2 || cues[0].EndMs != 1916 || cues[1].Text != "Two lines. Three. Four." || cues[1].EndMs != 4500 {
+		t.Errorf("cues %+v", cues)
+	}
+	// Two full lines 30 ms apart can't be joined: the second starts after
+	// the first has shown cueShortMs, with the gap.
+	long1 := "This first line is long enough to fill two lines of the cue alone"
+	long2 := "and this second one is just as long, so the two can never be one"
+	b, _, err = buildSRT([]tSeg{seg(10_000, 13_000, long1), seg(10_030, 14_000, long2)}, 60_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cues = parseSRTBack(t, b)
+	if len(cues) != 2 || cues[1].StartMs != 10_000+cueShortMs+cueGapMs || cues[0].EndMs != 10_000+cueShortMs {
+		t.Errorf("unjoinable: %+v", cues)
 	}
 	for i := 0; i+1 < len(cues); i++ {
 		if g := cues[i+1].StartMs - cues[i].EndMs; g < 0 || (g < cueGapMs && cues[i+1].StartMs-cueGapMs > cues[i].StartMs) {
@@ -310,5 +326,138 @@ func TestBuildSRTPunctuationOnly(t *testing.T) {
 	}
 	if want := "you|42|¿Qué?|我们"; strings.Join(got, "|") != want || n != 4 {
 		t.Errorf("kept %q, want %s", got, want)
+	}
+}
+
+func TestBreakAfter(t *testing.T) {
+	if breakMinFill != 28 || wrapSlack != 8 {
+		t.Fatal("a third of two 42-rune lines, and 8 runes of slack")
+	}
+	for w, want := range map[string]int{
+		"done.": 2, "really?": 2, "now!": 2, "so…": 2, `said."`: 2, "(right.)": 2, "yes!”": 2,
+		"well,": 1, "first;": 1, "this:": 1, "then—": 1, "–": 1, "-": 1,
+		"word": 0, "Mr": 0, "it's": 0, "": 0, `"`: 0,
+	} {
+		if got := breakAfter(w); got != want {
+			t.Errorf("%q: %d, want %d", w, got, want)
+		}
+	}
+}
+
+func TestCutAt(t *testing.T) {
+	ts := toks("I told you about the ships yesterday. Then, before dawn, we sailed out past the cape")
+	k := cutAt(ts)
+	if got := joinToks(ts[:k]); got != "I told you about the ships yesterday." {
+		t.Errorf("sentence: %q", got)
+	}
+	// A sentence end too early (under a third full) loses to a clause mark.
+	ts = toks("Yes. I told you about the ships, and then we sailed out past the cape at dawn")
+	if got := joinToks(ts[:cutAt(ts)]); got != "Yes. I told you about the ships," {
+		t.Errorf("clause: %q", got)
+	}
+	// No mark: everything (the cue ends where the limits make it).
+	ts = toks("we sailed out past the cape at dawn and then on to the islands beyond")
+	if cutAt(ts) != len(ts) {
+		t.Errorf("no mark: %d of %d", cutAt(ts), len(ts))
+	}
+}
+
+func TestWrapAtMarks(t *testing.T) {
+	// Balanced would split mid-clause; the comma is 4 runes less balanced.
+	got := wrap(toks("If the fleet comes at dawn, we hold the narrows until night"))
+	if len(got) != 2 || got[0] != "If the fleet comes at dawn," || got[1] != "we hold the narrows until night" {
+		t.Errorf("clause wrap %q", got)
+	}
+	// A mark far from the middle loses to balance.
+	got = wrap(toks("No, the fleet comes at dawn and we hold the narrows until night"))
+	if len(got) != 2 || got[0] == "No," {
+		t.Errorf("unbalanced mark taken: %q", got)
+	}
+	for _, l := range got {
+		if utf8.RuneCountInString(l) > cueLineRunes {
+			t.Errorf("line %q over %d runes", l, cueLineRunes)
+		}
+	}
+}
+
+// A segment too long for one cue is split at its sentence end, by word
+// timings or by characters, within every limit and losing no word.
+func TestBuildSRTSplitsAtSentences(t *testing.T) {
+	text := "I told you about the ships we saw out on the water yesterday. Then before dawn we sailed out past the cape and on to the islands beyond the reef"
+	words := strings.Fields(text)
+	var ws []tWord
+	at := int64(10_000)
+	for _, w := range words {
+		ws = append(ws, tWord{StartMs: at, EndMs: at + 300, Text: " " + w})
+		at += 350
+	}
+	for _, withWords := range []bool{true, false} {
+		s := tSeg{StartMs: 10_000, EndMs: at, Text: text}
+		if withWords {
+			s.Words = ws
+		}
+		b, _, err := buildSRT([]tSeg{s}, 60_000) // under longVideoMs: one segment is enough
+		if err != nil {
+			t.Fatal(err)
+		}
+		cues := parseSRTBack(t, b)
+		checkCueLimits(t, cues)
+		if len(cues) < 2 || !strings.HasSuffix(strings.ReplaceAll(cues[0].Text, "\n", " "), "yesterday.") {
+			t.Errorf("words %v: first cue %q, want it to end at the sentence", withWords, cues[0].Text)
+		}
+		var all []string
+		for _, c := range cues {
+			all = append(all, strings.Fields(c.Text)...)
+		}
+		if strings.Join(all, " ") != text {
+			t.Errorf("words %v: text %q", withWords, strings.Join(all, " "))
+		}
+	}
+}
+
+// A segment a little too long for one cue splits into two balanced cues,
+// not a full one and a word left alone.
+func TestBuildSRTBalancedSplit(t *testing.T) {
+	text := "What other choice was there when you kept disappearing as if you were never really here"
+	var ws []tWord
+	at := int64(5_000)
+	for _, w := range strings.Fields(text) {
+		ws = append(ws, tWord{StartMs: at, EndMs: at + 250, Text: " " + w})
+		at += 280
+	}
+	b, _, err := buildSRT([]tSeg{{StartMs: 5_000, EndMs: at, Text: text, Words: ws}}, 60_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cues := parseSRTBack(t, b)
+	checkCueLimits(t, cues)
+	if len(cues) != 2 {
+		t.Fatalf("cues %+v", cues)
+	}
+	a, c := utf8.RuneCountInString(cues[0].Text), utf8.RuneCountInString(cues[1].Text)
+	if a < 30 || c < 30 {
+		t.Errorf("unbalanced: %q (%d) and %q (%d)", cues[0].Text, a, cues[1].Text, c)
+	}
+}
+
+// Lines in Chinese or Japanese join without a space; others with one.
+func TestJoinText(t *testing.T) {
+	for _, c := range [][3]string{
+		{"你好", "世界", "你好世界"},
+		{"こんにちは。", "元気？", "こんにちは。 元気？"}, // the 。 is not Han: a space
+		{"それは", "カメラ", "それはカメラ"},
+		{"And silly me,", "I thought", "And silly me, I thought"},
+		{"Hello", "世界", "Hello 世界"},
+	} {
+		if got := joinText(c[0], c[1]); got != c[2] {
+			t.Errorf("%q + %q = %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+	b, _, err := buildSRT([]tSeg{seg(1000, 1500, "你好"), seg(1800, 2500, "世界")}, 60_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cues := parseSRTBack(t, b); len(cues) != 1 || cues[0].Text != "你好世界" {
+		t.Errorf("joined Chinese: %+v", cues)
 	}
 }

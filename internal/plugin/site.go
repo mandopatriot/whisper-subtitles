@@ -97,17 +97,20 @@ func (c *trackCache) get(key, full string) *trackList {
 }
 
 // searcher answers searches. It reads only the video's header and never
-// calls Whisper.
+// calls Whisper: an untagged track's language comes from a check run in the
+// background (detect), which a later search uses.
 type searcher struct {
 	set     Settings
 	folders []Folder
 	tracks  *trackCache
 	wait    time.Duration
 	logf    func(format string, args ...any)
+	detect  *langDetector // nil: untagged tracks get no offer
 }
 
 // search lists what the plugin can write for ask: one offer per wanted
-// language spoken in a tagged dialogue track.
+// language spoken in a tagged dialogue track, or in an untagged one whose
+// language a check found (untaggedFor).
 func (s *searcher) search(ctx context.Context, ask searchAsk) []offer {
 	out := []offer{}
 	if !s.set.Transcribe || s.set.ASRURL == "" {
@@ -149,13 +152,17 @@ func (s *searcher) search(ctx context.Context, ask searchAsk) []offer {
 		}
 		seen[lang] = true
 		ch, err := media.PickAudio(e.tracks, lang)
-		switch {
-		case err != nil:
+		if err != nil {
 			continue // no track in this language
-		case ch.Untagged:
-			// Whisper would be told a language nobody checked.
-			s.logf("%s: no %s offer: the only dialogue track has no language tag", what, lang)
-			continue
+		}
+		if ch.Untagged {
+			t, ok := s.untaggedFor(what, lang, base, ask, full, fi.Size(), fi.ModTime().Unix(), e.tracks)
+			if !ok {
+				continue
+			}
+			ch.Track = t
+		}
+		switch {
 		case ch.Track.BPS > 0 && uploadCapBytes*8*1000/ch.Track.BPS < minWindowMs:
 			s.logf("%s: no %s offer: the %s track runs at %d kb/s, too large to send", what, lang, ch.Track.CodecID, ch.Track.BPS/1000)
 			continue
@@ -164,4 +171,32 @@ func (s *searcher) search(ctx context.Context, ask searchAsk) []offer {
 		out = append(out, offer{Key: k.String(), Language: lang, Format: "srt"})
 	}
 	return out
+}
+
+// untaggedFor finds an untagged dialogue track whose checked language is
+// base, for a language no tagged track has. A track not checked yet is
+// queued for a check, for a later search; commentary and audio description
+// are never untagged dialogue (media.UntaggedDialogue).
+func (s *searcher) untaggedFor(what, lang, base string, ask searchAsk, full string, size, mtime int64, tracks []media.Track) (media.Track, bool) {
+	if s.detect == nil {
+		s.logf("%s: no %s offer: the only dialogue track has no language tag", what, lang)
+		return media.Track{}, false
+	}
+	for i, t := range media.UntaggedDialogue(tracks) {
+		if i == detectMaxTracks {
+			break
+		}
+		k := detectKey{Folder: ask.Folder, Path: ask.Path, Size: size, MTime: mtime, Track: t.Number}
+		got, known, why := s.detect.untaggedLanguage(k, tracks)
+		switch {
+		case !known:
+			s.detect.ask(k, full, t)
+			s.logf("%s: no %s offer yet from untagged track %d: %s; it is being checked, and a later search can offer it", what, lang, t.Number, why)
+		case got == base:
+			return t, true
+		case got == "" && why != "":
+			s.logf("%s: no %s offer from untagged track %d: %s", what, lang, t.Number, why)
+		}
+	}
+	return media.Track{}, false
 }

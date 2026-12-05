@@ -2,6 +2,7 @@ package media
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -106,5 +107,32 @@ func TestPickAudio(t *testing.T) {
 		if err != nil || got.Track.Number != c.want || got.Untagged != c.untagged {
 			t.Errorf("%s: track %d untagged %t, %v; want track %d untagged %t", c.name, got.Track.Number, got.Untagged, err, c.want, c.untagged)
 		}
+	}
+}
+
+func TestUntaggedDialogue(t *testing.T) {
+	a := func(n uint64, lang string) Track { return Track{Number: n, Audio: true, Enabled: true, Language: lang} }
+	def := a(5, "")
+	def.Default = true
+	com := a(6, "und")
+	com.Commentary = true
+	ad := a(7, "und")
+	ad.Name = "Audio Description"
+	off := a(8, "und")
+	off.Enabled = false
+	tracks := []Track{a(1, "eng"), a(2, "und"), a(3, "zxx"), com, def, ad, off, a(9, "mul"), a(10, "xyz")} // xyz: set, just not known
+	var got []uint64
+	for _, t := range UntaggedDialogue(tracks) {
+		got = append(got, t.Number)
+	}
+	if fmt.Sprint(got) != "[5 2 3 9]" {
+		t.Errorf("untagged dialogue %v, want the default first, then 2, 3 and 9", got)
+	}
+	if !TaggedDialogueLanguage(tracks, "en") || TaggedDialogueLanguage(tracks, "fr") || TaggedDialogueLanguage(tracks, "") {
+		t.Error("TaggedDialogueLanguage")
+	}
+	com.Language = "fre"
+	if TaggedDialogueLanguage([]Track{com}, "fr") {
+		t.Error("a commentary counted as dialogue")
 	}
 }

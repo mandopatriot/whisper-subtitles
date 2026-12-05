@@ -21,6 +21,9 @@ const (
 	prioMake asrPrio = iota
 	// prioSync is a sync window: it has no deadline.
 	prioSync
+	// prioDetect is a window sent to find an untagged track's language,
+	// for an offer on a later search: nothing waits on it.
+	prioDetect
 	nPrios
 )
 
@@ -303,8 +306,11 @@ func (q *asrQueue) waitPause(ctx context.Context) error {
 }
 
 func (p asrPrio) String() string {
-	if p == prioMake {
+	switch p {
+	case prioMake:
 		return "a subtitle being written"
+	case prioDetect:
+		return "a language check"
 	}
 	return "another sync"
 }

@@ -1,7 +1,7 @@
 {
   "id": "whisper-subtitles",
   "name": "Whisper Subtitles",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "mandopatriot",
   "description": "Writes subtitles from the video's audio and lines up saved subtitles with the speech, using your own Whisper server.",
   "long_description": "Whisper Subtitles does two jobs with one Whisper server.\n\nAs a subtitle site, it offers a subtitle for each language spoken in the video's own audio tracks (never commentary or audio description). When HolyArrs picks one, it sends the audio to your Whisper server in 90-second pieces and builds an SRT from what is said. HolyArrs marks it Written from the audio, uses it only when no subtitle made by a person passes, and replaces it when a person's subtitle turns up later.\n\nAs a sync tool, when HolyArrs saves or upgrades a subtitle, it reads short pieces of the video's sound, asks your Whisper server what is said and when, and works out whether the subtitle is early, late, made for another frame rate, or made for another cut, with a different shift after a scene the two cuts don't share. For another cut it finds where the shift changes and sends HolyArrs a break there. If it is sure, it uses HolyArrs's own Sync fix, so the old file goes to the holding folder and History shows the change. If it is not sure, or the subtitle is in another language than the sound, it leaves the subtitle alone and logs why. With word timings from the server it fixes small offsets precisely; with phrase timings only (INTEL-WHISPER today) it moves a subtitle only when it is off by 1 second or more.\n\nIt never writes into your Library: subtitles reach it only through HolyArrs. Only one piece of audio goes to the server at a time, and writing a subtitle goes before syncing.",
@@ -11,11 +11,11 @@
     "To get subtitles written from the audio, add a subtitle site of kind Plugin with the address plugin://whisper-subtitles.",
     "Each saved or upgraded subtitle scoring under the threshold is checked and synced when sure. Subtitles this plugin wrote are not checked again.",
     "To check titles by hand, list their ids in Check these titles and save.",
-    "Only audio tracks tagged with a language are offered; untagged tracks, commentary and audio description are not.",
+    "An untagged track is offered on a later search once a check hears its language, unless a tagged track has it; never commentary or audio description.",
     "Sync is precise with word timings from Faster-Whisper engines. INTEL-WHISPER gives phrases unless INTEL_WORD_TIMESTAMPS=true: then it fixes 1 second or more.",
     "Subtitles written from phrase timings can be up to half a second off."
   ],
-  "whats_new": "Sync listens to extra pieces where pieces disagree, so it finds breaks close together, such as a broadcast's ad breaks. Breaks now work with a frame-rate change. A new setting checks subtitles this plugin synced once more.",
+  "whats_new": "Untagged audio tracks are offered once Whisper hears their language. Written subtitles split lines at sentence and clause ends. A server that refuses the silence-skipping option is sent requests without it.",
   "licence": "AGPL-3.0",
   "category": "Subtitles",
   "repo": "https://github.com/mandopatriot/whisper-subtitles",

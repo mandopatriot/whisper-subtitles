@@ -439,15 +439,19 @@ func TestMakeLogsEdgeFillers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// One "you" is kept, the one at 45 s: it may share a cue with the line
+	// said just before it (mergeShort). The one at 30 s is dropped.
 	cues := parseSRTBack(t, b)
-	yous := 0
+	var at []int64
 	for _, c := range cues {
-		if c.Text == "you" {
-			yous++
+		for _, w := range strings.Fields(c.Text) {
+			if w == "you" {
+				at = append(at, c.StartMs)
+			}
 		}
 	}
-	if yous != 1 {
-		t.Errorf("%d lone yous kept, want the one at 45 s", yous)
+	if len(at) != 1 || at[0] > 45_000 || at[0] < 44_000 {
+		t.Errorf("yous kept in cues starting at %v, want one, in the cue that holds 45 s", at)
 	}
 	if !strings.Contains(r.log.String(), `dropped "you" at 00:00:30,000, 30.0 s into the upload`) ||
 		!strings.Contains(r.log.String(), "0 segments dropped as not speech, 1 as filler at a piece edge") {

@@ -670,3 +670,77 @@ func TestClusterLeadingElements(t *testing.T) {
 		t.Errorf("block before the timestamp: %v, want refused", err)
 	}
 }
+
+// A window says how long it is (Info's Duration): the length asked for,
+// then, when the output can seek, the length written. Whisper Pro ASR's
+// language check reads it with ffprobe and seeks past the end without it.
+func TestExtractWritesDuration(t *testing.T) {
+	src, _ := buildMKV(srcOpts{})
+	m, err := OpenMKV(bytes.NewReader(src), int64(len(src)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tr Track
+	for _, x := range m.Tracks {
+		if x.Audio {
+			tr = x
+		}
+	}
+	// To the end of the last block: its start plus the step before it.
+	f, err := os.CreateTemp(t.TempDir(), "window-*.mka")
+	if err != nil {
+		t.Fatal(err)
+	}
+	win, err := m.Extract(tr, 10_000, 30_000, 64<<20, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	b, _ := os.ReadFile(f.Name())
+	back, blocks := readBack(t, b)
+	step := blocks[len(blocks)-1].ms - blocks[len(blocks)-2].ms
+	if want := win.EndMs - win.BaseMs + step; back.DurationMs != want || step <= 0 {
+		t.Errorf("duration %d, want %d: to the last block's end", back.DurationMs, want)
+	}
+	// An output that already holds data: the Duration is patched where
+	// this file starts in it, not at the start of the output.
+	g, err := os.CreateTemp(t.TempDir(), "window-*.mka")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := bytes.Repeat([]byte("x"), 1000)
+	g.Write(prefix)
+	if _, err := m.Extract(tr, 10_000, 30_000, 64<<20, g); err != nil {
+		t.Fatal(err)
+	}
+	g.Close()
+	b2, _ := os.ReadFile(g.Name())
+	if !bytes.Equal(b2[:1000], prefix) {
+		t.Error("the data before the window was overwritten")
+	}
+	if back2, _ := readBack(t, b2[1000:]); back2.DurationMs != back.DurationMs {
+		t.Errorf("after a prefix: duration %d, want %d", back2.DurationMs, back.DurationMs)
+	}
+	// Can't seek: the length asked for.
+	var buf bytes.Buffer
+	if _, err := m.Extract(tr, 10_000, 30_000, 64<<20, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if back3, _ := readBack(t, buf.Bytes()); back3.DurationMs != 30_000 {
+		t.Errorf("unseekable: duration %d, want 30000", back3.DurationMs)
+	}
+	// One block has no step: the length asked for stays.
+	h, err := os.CreateTemp(t.TempDir(), "window-*.mka")
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, err := m.Extract(tr, win.BaseMs, 1, 64<<20, h) // a block starts there
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	b4, _ := os.ReadFile(h.Name())
+	if back4, _ := readBack(t, b4); one.Blocks != 1 || back4.DurationMs != 1 {
+		t.Errorf("one block (%d): duration %d, want the 1 ms asked for", one.Blocks, back4.DurationMs)
+	}
+}

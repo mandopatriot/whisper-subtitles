@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,15 +25,26 @@ import (
 // sent when the track is tagged (asrQueryFor), which skips Whisper's
 // language detection: on a near-silent window that detection hung the
 // server.
+//
+// vad_filter asks the server to skip silence before decoding (Whisper Pro
+// ASR runs Silero VAD). The plugin can't find silence itself without
+// decoding the audio, so this is how silent stretches are skipped. It is a
+// best effort: a server that refuses it gets the request again without it,
+// and none of it from then on (Whisper.noVAD).
 const asrQuery = "output=json&task=transcribe&encode=true&vad_filter=true&word_timestamps=true"
 
 // asrQueryFor adds language=lang (a two- or three-letter code from
-// media.BaseLanguage) when it is set.
-func asrQueryFor(lang string) string {
-	if lang == "" {
-		return asrQuery
+// media.BaseLanguage) when it is set, and leaves out vad_filter when vad
+// is false.
+func asrQueryFor(lang string, vad bool) string {
+	q := asrQuery
+	if !vad {
+		q = strings.Replace(q, "&vad_filter=true", "", 1)
 	}
-	return asrQuery + "&language=" + lang
+	if lang != "" {
+		q += "&language=" + lang
+	}
+	return q
 }
 
 // validLang is what asrQueryFor accepts: lower-case letters only.
@@ -63,6 +75,10 @@ const (
 	// asrChunkTimeout is one transcription chunk's call: up to 2 min of
 	// audio, which INTEL-WHISPER decodes in about 15 s.
 	asrChunkTimeout = 10 * time.Minute
+	// asrDetectTimeout is one language check's call: 90 s of audio, which
+	// takes seconds. A check is a best effort and holds the one upload slot,
+	// so it gets far less than an upload.
+	asrDetectTimeout = 3 * time.Minute
 )
 
 // Whisper calls the owner's Whisper Pro ASR server through the plugin's
@@ -74,6 +90,9 @@ type Whisper struct {
 	// Logf, when set, logs an upload sent again after a dropped connection,
 	// named by uploadName(ctx).
 	Logf func(string, ...any)
+	// noVAD is set once the server refused vad_filter and took the same
+	// request without it: it is not sent again until the plugin restarts.
+	noVAD atomic.Bool
 }
 
 type uploadKey struct{}
@@ -237,7 +256,7 @@ func (w *Whisper) transcribe(ctx context.Context, hc *http.Client, path, lang st
 	if lang != "" && !validLang(lang) {
 		return Transcript{}, fmt.Errorf("%w: language %q is not a language code", ErrASR, lang)
 	}
-	tr, retry, err := w.transcribeOnce(ctx, hc, path, lang)
+	tr, retry, err := w.sendVAD(ctx, hc, path, lang)
 	if err == nil || !retry {
 		return tr, err
 	}
@@ -247,22 +266,72 @@ func (w *Whisper) transcribe(ctx context.Context, hc *http.Client, path, lang st
 		return Transcript{}, ctx.Err()
 	case <-time.After(w.RetryWait):
 	}
-	tr, _, err = w.transcribeOnce(ctx, hc, path, lang)
+	tr, _, err = w.sendVAD(ctx, hc, path, lang)
 	if err != nil && ctx.Err() == nil {
 		w.logf("%s: sent again, it failed too: %v", uploadName(ctx), err)
 	}
 	return tr, err
 }
 
-func (w *Whisper) transcribeOnce(ctx context.Context, hc *http.Client, path, lang string) (tr Transcript, retry bool, err error) {
+// sendVAD sends the upload once, with vad_filter unless the server refused
+// it before. A refusal (400 or 422) gets the same request without it; when
+// that is taken, vad_filter isn't sent to this server again until restart.
+// retry says whether the connection dropped.
+func (w *Whisper) sendVAD(ctx context.Context, hc *http.Client, path, lang string) (Transcript, bool, error) {
+	if w.noVAD.Load() {
+		return w.transcribeOnce(ctx, hc, path, lang, false)
+	}
+	tr, retry, err := w.transcribeOnce(ctx, hc, path, lang, true)
+	if !refusedOption(err) {
+		return tr, retry, err
+	}
+	// The server may not know vad_filter: the same request without it.
+	tr, retry, err = w.transcribeOnce(ctx, hc, path, lang, false)
+	if err == nil && !w.noVAD.Swap(true) {
+		w.logf("Whisper server %s refused vad_filter but took the request without it; silence is no longer skipped before decoding, until the plugin restarts", w.Base)
+	}
+	return tr, retry, err
+}
+
+// refusedOption says whether err is the server refusing the request as
+// asked (400 or 422), which an option it doesn't know can cause.
+func refusedOption(err error) bool {
+	var se statusError
+	return errors.As(err, &se) && (se.code == http.StatusBadRequest || se.code == http.StatusUnprocessableEntity)
+}
+
+// statusError is an answer with an HTTP status the plugin has no other
+// meaning for.
+type statusError struct {
+	code int
+	msg  string
+}
+
+func (e statusError) Error() string   { return e.msg }
+func (e statusError) Is(t error) bool { return t == ErrASR }
+
+func (w *Whisper) transcribeOnce(ctx context.Context, hc *http.Client, path, lang string, vad bool) (tr Transcript, retry bool, err error) {
+	body, retry, err := w.postFile(ctx, hc, "/asr?"+asrQueryFor(lang, vad), path)
+	if err != nil {
+		return tr, retry, err
+	}
+	tr, err = parseTranscript(body)
+	return tr, false, err
+}
+
+// postFile uploads the file at path to endpoint (a path with its query) as
+// the one part audio_file, and returns the answer's body. Errors are typed as
+// for Transcribe; retry says whether the connection dropped and the upload
+// may be sent again.
+func (w *Whisper) postFile(ctx context.Context, hc *http.Client, endpoint, path string) (body []byte, retry bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return tr, false, err
+		return nil, false, err
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return tr, false, err
+		return nil, false, err
 	}
 	// The multipart body is the file between a fixed head and tail, so its
 	// length is known and the upload is never held in memory.
@@ -270,16 +339,16 @@ func (w *Whisper) transcribeOnce(ctx context.Context, hc *http.Client, path, lan
 	mw := multipart.NewWriter(pw)
 	head, tail, err := multipartFrame(mw.Boundary(), filepath.Base(path))
 	if err != nil {
-		return tr, false, err
+		return nil, false, err
 	}
 	go func() {
 		_, err := io.Copy(pw, io.MultiReader(strings.NewReader(head), f, strings.NewReader(tail)))
 		pw.CloseWithError(err)
 	}()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.Base+"/asr?"+asrQueryFor(lang), pr)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.Base+endpoint, pr)
 	if err != nil {
 		pr.Close()
-		return tr, false, err
+		return nil, false, err
 	}
 	req.ContentLength = int64(len(head)) + fi.Size() + int64(len(tail))
 	req.Header.Set("Content-Type", mw.FormDataContentType())
@@ -288,26 +357,26 @@ func (w *Whisper) transcribeOnce(ctx context.Context, hc *http.Client, path, lan
 	pr.Close()
 	if err != nil {
 		if ctx.Err() != nil {
-			return tr, false, ctx.Err()
+			return nil, false, ctx.Err()
 		}
 		if isUnreachable(err) {
-			return tr, false, fmt.Errorf("%w (%s): %v", errASRDown, w.Base, err)
+			return nil, false, fmt.Errorf("%w (%s): %v", errASRDown, w.Base, err)
 		}
 		if isTimeout(err) {
-			return tr, false, fmt.Errorf("%w (%s): %v", errASRTimeout, hc.Timeout, err)
+			return nil, false, fmt.Errorf("%w (%s): %v", errASRTimeout, hc.Timeout, err)
 		}
-		return tr, true, fmt.Errorf("%w: upload to %s failed: %v", errASRLost, w.Base, err)
+		return nil, true, fmt.Errorf("%w: upload to %s failed: %v", errASRLost, w.Base, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxASRBody+1))
+	body, err = io.ReadAll(io.LimitReader(resp.Body, maxASRBody+1))
 	if err != nil {
 		if ctx.Err() != nil {
-			return tr, false, ctx.Err()
+			return nil, false, ctx.Err()
 		}
 		if isTimeout(err) {
-			return tr, false, fmt.Errorf("%w (%s): %v", errASRTimeout, hc.Timeout, err)
+			return nil, false, fmt.Errorf("%w (%s): %v", errASRTimeout, hc.Timeout, err)
 		}
-		return tr, true, fmt.Errorf("%w: reading the answer: %v", errASRLost, err)
+		return nil, true, fmt.Errorf("%w: reading the answer: %v", errASRLost, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		msg := strings.TrimSpace(string(body))
@@ -316,17 +385,16 @@ func (w *Whisper) transcribeOnce(ctx context.Context, hc *http.Client, path, lan
 		}
 		switch resp.StatusCode {
 		case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-			return tr, false, fmt.Errorf("%w %d for %s: %s", errASRGateway, resp.StatusCode, w.Base, msg)
+			return nil, false, fmt.Errorf("%w %d for %s: %s", errASRGateway, resp.StatusCode, w.Base, msg)
 		case http.StatusForbidden:
-			return tr, false, fmt.Errorf("%w from %s: %q", errASRForbidden, w.Base, msg)
+			return nil, false, fmt.Errorf("%w from %s: %q", errASRForbidden, w.Base, msg)
 		}
-		return tr, false, fmt.Errorf("%w: %s answered %d: %s", ErrASR, w.Base, resp.StatusCode, msg)
+		return nil, false, statusError{resp.StatusCode, fmt.Sprintf("whisper: %s answered %d: %s", w.Base, resp.StatusCode, msg)}
 	}
 	if len(body) > maxASRBody {
-		return tr, false, fmt.Errorf("%w: the answer is over %d bytes", ErrASR, maxASRBody)
+		return nil, false, fmt.Errorf("%w: the answer is over %d bytes", ErrASR, maxASRBody)
 	}
-	tr, err = parseTranscript(body)
-	return tr, false, err
+	return body, false, nil
 }
 
 // multipartFrame returns the bytes before and after the file in a body with
@@ -433,4 +501,44 @@ func cleanWindowFiles(dataDir string) {
 	for _, m := range matches {
 		os.Remove(m)
 	}
+}
+
+// DetectLanguage uploads the audio file at path to /detect-language and
+// returns the language Whisper hears (a code as media.BaseLanguage gives)
+// and how sure it is, 0 to 1. A window with no speech answers with
+// confidence 0. Errors are typed as for Transcribe; a dropped connection is
+// not sent again: the next search asks again.
+func (w *Whisper) DetectLanguage(ctx context.Context, path string) (string, float64, error) {
+	c := *w.HTTP
+	c.Timeout = asrDetectTimeout
+	body, _, err := w.postFile(ctx, &c, "/detect-language", path)
+	if err != nil {
+		return "", 0, err
+	}
+	return parseDetection(body)
+}
+
+// parseDetection reads a /detect-language answer. Whisper Pro ASR sends the
+// code as detected_language and language; servers built on
+// whisper-asr-webservice send the code as language_code and the name as
+// detected_language. The first field that holds a language code is taken.
+func parseDetection(body []byte) (string, float64, error) {
+	var a struct {
+		Code       string   `json:"language_code"`
+		Language   string   `json:"language"`
+		Detected   string   `json:"detected_language"`
+		Confidence *float64 `json:"confidence"`
+	}
+	if err := json.Unmarshal(body, &a); err != nil {
+		return "", 0, fmt.Errorf("%w: the language answer is not JSON: %v", ErrASR, err)
+	}
+	if a.Confidence == nil || math.IsNaN(*a.Confidence) || *a.Confidence < 0 || *a.Confidence > 1 {
+		return "", 0, fmt.Errorf("%w: the language answer has no confidence from 0 to 1", ErrASR)
+	}
+	for _, c := range []string{a.Code, a.Language, a.Detected} {
+		if l := strings.ToLower(strings.TrimSpace(c)); validLang(l) {
+			return l, *a.Confidence, nil
+		}
+	}
+	return "", 0, fmt.Errorf("%w: the language answer names no language code", ErrASR)
 }

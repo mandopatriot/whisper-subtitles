@@ -55,7 +55,7 @@ func TestManifest(t *testing.T) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != "whisper-subtitles" || m.Name != "Whisper Subtitles" || m.Licence != "AGPL-3.0" || m.MinAppVersion != "1.3.23" || m.Version != "1.2.0" {
+	if m.ID != "whisper-subtitles" || m.Name != "Whisper Subtitles" || m.Licence != "AGPL-3.0" || m.MinAppVersion != "1.3.23" || m.Version != "1.3.0" {
 		t.Errorf("id/name/licence/min_app_version/version = %q %q %q %q %q", m.ID, m.Name, m.Licence, m.MinAppVersion, m.Version)
 	}
 	if m.SupportURL != "https://github.com/mandopatriot/whisper-subtitles/issues" {
@@ -152,8 +152,7 @@ func TestManifest(t *testing.T) {
 	if defThresholdEpisodes != 96 || defThresholdMovies != 86 || defJobs != 1 || defJobTimeoutMinutes != 180 || !defTranscribe || !defSync {
 		t.Error("defaults must be 96, 86, 1 job, 180 minutes, and both jobs on")
 	}
-	// The site is explained: the Plugin site address, and that only tagged
-	// tracks are offered.
+	// The site is explained: the Plugin site address and its pieces.
 	site := false
 	for _, s := range m.HowItWorks {
 		site = site || strings.Contains(s, "plugin://whisper-subtitles")

@@ -17,6 +17,11 @@ const (
 // mka writes one audio track as a Matroska file: EBML header, a Segment of
 // unknown size (ffmpeg reads it as a stream), Info, Tracks, then clusters.
 // Times are milliseconds from the first block.
+//
+// Info carries the Duration: readers that need it (ffprobe, and so Whisper
+// Pro ASR's language detection, which otherwise takes 300 s and seeks past
+// the end) get the length asked for, and the length written when w can
+// seek (close).
 type mka struct {
 	w       io.Writer
 	max     int64
@@ -24,6 +29,7 @@ type mka struct {
 	cl      bytes.Buffer // the open cluster's blocks
 	clMs    int64
 	open    bool
+	durAt   int64 // where the Duration's 8-byte value is
 }
 
 // ebmlID appends an element id (its bytes as written, marker included).
@@ -76,7 +82,7 @@ func elemFloat(b []byte, id uint32, v float64) []byte {
 	return elemBytes(b, id, p[:])
 }
 
-func newMKA(w io.Writer, t Track, max int64) (*mka, error) {
+func newMKA(w io.Writer, t Track, max, durMs int64) (*mka, error) {
 	var h []byte
 	var eh []byte
 	eh = elemUint(eh, 0x4286, 1) // EBMLVersion
@@ -92,9 +98,17 @@ func newMKA(w io.Writer, t Track, max int64) (*mka, error) {
 
 	var info []byte
 	info = elemUint(info, idTimescale, 1_000_000)
+	durElem := len(info)
+	if durMs < 0 {
+		durMs = 0
+	}
+	info = elemFloat(info, idDuration, float64(durMs))          // in Timescale units: ms
 	info = elemBytes(info, 0x4D80, []byte("whisper-subtitles")) // MuxingApp
 	info = elemBytes(info, 0x5741, []byte("whisper-subtitles")) // WritingApp
+	infoAt := len(h)
 	h = elemBytes(h, idInfo, info)
+	infoHead := len(h) - infoAt - len(info) // Info's id and size
+	durAt := int64(infoAt + infoHead + durElem + len(ebmlID(nil, idDuration)) + 1)
 
 	var au []byte
 	if t.SampleRate > 0 {
@@ -137,8 +151,15 @@ func newMKA(w io.Writer, t Track, max int64) (*mka, error) {
 	if int64(len(h)) > max {
 		return nil, corrupt("track header of %d bytes is over the %d byte cap", len(h), max)
 	}
+	// A seekable writer may already hold data: the Duration is found from
+	// where this file starts in it.
+	if s, ok := w.(io.Seeker); ok {
+		if at, err := s.Seek(0, io.SeekCurrent); err == nil {
+			durAt += at
+		}
+	}
 	n, err := w.Write(h)
-	return &mka{w: w, max: max, written: int64(n)}, err
+	return &mka{w: w, max: max, written: int64(n), durAt: durAt}, err
 }
 
 // add writes one block at ms (from the first block). flags are the source
@@ -198,8 +219,32 @@ func (m *mka) flush() error {
 	return nil
 }
 
-// close writes the last cluster and returns the bytes written in all.
-func (m *mka) close() (int64, error) {
-	err := m.flush()
+// close writes the last cluster and returns the bytes written in all. When
+// w can seek and durMs > 0, the Duration becomes durMs, the length actually
+// written; otherwise the length asked for stays.
+func (m *mka) close(durMs int64) (int64, error) {
+	if err := m.flush(); err != nil {
+		return m.written, err
+	}
+	if durMs <= 0 {
+		return m.written, nil
+	}
+	ws, ok := m.w.(io.WriteSeeker)
+	if !ok {
+		return m.written, nil
+	}
+	end, err := ws.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return m.written, nil // a pipe: the length asked for stays
+	}
+	var p [8]byte
+	binary.BigEndian.PutUint64(p[:], math.Float64bits(float64(max(durMs, 0))))
+	if _, err := ws.Seek(m.durAt, io.SeekStart); err != nil {
+		return m.written, err
+	}
+	if _, err := ws.Write(p[:]); err != nil {
+		return m.written, err
+	}
+	_, err = ws.Seek(end, io.SeekStart)
 	return m.written, err
 }

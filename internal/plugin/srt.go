@@ -115,6 +115,47 @@ func joinToks(ts []tok) string {
 
 func runes(ts []tok) int { return utf8.RuneCountInString(joinToks(ts)) }
 
+// Where a line breaks. A cue that must end does so after the last sentence
+// end that leaves it at least breakMinFill runes, else after the last clause
+// mark that does, else where the limits make it; a two-line cue wraps after
+// a mark when that line is at most wrapSlack runes longer than the most
+// balanced wrap.
+const (
+	breakMinFill = cueLineRunes * cueLines / 3
+	wrapSlack    = 8
+)
+
+// breakAfter is how good a place the end of word w is to break: 2 at the
+// end of a sentence, 1 at a clause mark, 0 elsewhere. Closing quotes and
+// brackets after the mark don't count.
+func breakAfter(w string) int {
+	w = strings.TrimRight(w, `"')]}»”’`)
+	r, _ := utf8.DecodeLastRuneInString(w)
+	switch {
+	case w == "":
+		return 0
+	case strings.ContainsRune(".?!…", r):
+		return 2
+	case strings.ContainsRune(",;:—–", r), w == "-":
+		return 1
+	}
+	return 0
+}
+
+// cutAt gives how many of ts to keep in a cue that must end before
+// len(ts): after the last sentence end leaving breakMinFill runes, else the
+// last clause mark, else all of them.
+func cutAt(ts []tok) int {
+	for _, want := range []int{2, 1} {
+		for k := len(ts) - 1; k >= 1; k-- {
+			if breakAfter(ts[k-1].s) == want && runes(ts[:k]) >= breakMinFill {
+				return k
+			}
+		}
+	}
+	return len(ts)
+}
+
 // wrap breaks a line into display lines of at most cueLineRunes: as two
 // balanced lines when it can, else greedily.
 func wrap(ts []tok) []string {
@@ -130,6 +171,22 @@ func wrap(ts []tok) []string {
 		if a <= cueLineRunes && b <= cueLineRunes && max(a, b) < bestLen {
 			best, bestLen = k, max(a, b)
 		}
+	}
+	// A wrap after a mark, if it isn't much less balanced: the strongest
+	// mark, then the most balanced.
+	markK, markStrength, markLen := -1, 0, math.MaxInt
+	for k := 1; best > 0 && k < len(ts); k++ {
+		a, b := runes(ts[:k]), runes(ts[k:])
+		st := breakAfter(ts[k-1].s)
+		if st == 0 || a > cueLineRunes || b > cueLineRunes || max(a, b) > bestLen+wrapSlack {
+			continue
+		}
+		if st > markStrength || st == markStrength && max(a, b) < markLen {
+			markK, markStrength, markLen = k, st, max(a, b)
+		}
+	}
+	if markK > 0 {
+		best = markK
 	}
 	if best > 0 {
 		return []string{joinToks(ts[:best]), joinToks(ts[best:])}
@@ -178,32 +235,57 @@ func cuesByWords(words []tWord) []Cue {
 	}
 	sort.SliceStable(ws, func(i, j int) bool { return ws[i].StartMs < ws[j].StartMs })
 	var out []Cue
-	var raw strings.Builder
-	var first, last tWord
-	n := 0
-	flush := func() {
-		if n > 0 {
-			out = append(out, Cue{StartMs: first.StartMs, EndMs: last.EndMs, Text: strings.Join(wrap(toks(cleanText(raw.String()))), "\n")})
+	var cur []tWord
+	cueOf := func(c []tWord) Cue {
+		var b strings.Builder
+		for _, w := range c {
+			b.WriteString(w.Text) // words carry their own leading space
 		}
-		raw.Reset()
-		n = 0
+		return Cue{StartMs: c[0].StartMs, EndMs: c[len(c)-1].EndMs, Text: strings.Join(wrap(toks(cleanText(b.String()))), "\n")}
 	}
-	for _, w := range ws {
-		if n > 0 {
-			// Words carry their own leading space, so they are joined as sent.
-			next := raw.String() + w.Text
-			if !fits(toks(cleanText(next))) || w.EndMs-first.StartMs > cueMaxMs {
-				flush()
+	text := func(c []tWord) []tok {
+		var b strings.Builder
+		for _, w := range c {
+			b.WriteString(w.Text)
+		}
+		return toks(cleanText(b.String()))
+	}
+	// cutWords keeps the words of c up to a good break (cutAt, counted in
+	// words: a word too long for a line makes more than one tok).
+	cutWords := func(c []tWord) int {
+		ts := text(c)
+		keep := cutAt(ts)
+		if keep == len(ts) {
+			return len(c)
+		}
+		for k := 1; k < len(c); k++ {
+			if len(text(c[:k])) == keep {
+				return k
 			}
 		}
-		if n == 0 {
-			first = w
-		}
-		raw.WriteString(w.Text)
-		last = w
-		n++
+		return len(c)
 	}
-	flush()
+	// As many cues as the limits need, each aimed at an equal share, so a
+	// segment a little too long for one cue doesn't leave a word alone.
+	total := runes(text(ws))
+	n := max(int(math.Ceil(float64(total)/float64(cueLineRunes*cueLines))),
+		int(math.Ceil(float64(ws[len(ws)-1].EndMs-ws[0].StartMs)/cueMaxMs)), 1)
+	target := int(math.Ceil(float64(total) / float64(n)))
+	for _, w := range ws {
+		for len(cur) > 0 {
+			next := append(cur[:len(cur):len(cur)], w)
+			if fits(text(next)) && w.EndMs-cur[0].StartMs <= cueMaxMs && (n == 1 || runes(text(cur)) < target) {
+				break
+			}
+			k := cutWords(cur)
+			out = append(out, cueOf(cur[:k]))
+			cur = cur[k:]
+		}
+		cur = append(cur, w)
+	}
+	if len(cur) > 0 {
+		out = append(out, cueOf(cur))
+	}
 	return out
 }
 
@@ -215,9 +297,10 @@ func cuesByChars(s tSeg, ts []tok) []Cue {
 	var pieces [][]tok
 	var cur []tok
 	for _, t := range ts {
-		if len(cur) > 0 && (runes(cur) >= target || !fits(append(cur[:len(cur):len(cur)], t))) {
-			pieces = append(pieces, cur)
-			cur = nil
+		for len(cur) > 0 && (runes(cur) >= target || !fits(append(cur[:len(cur):len(cur)], t))) {
+			k := cutAt(cur)
+			pieces = append(pieces, cur[:k])
+			cur = cur[k:]
 		}
 		cur = append(cur, t)
 	}
@@ -271,6 +354,7 @@ func buildSRT(segs []tSeg, videoMs int64) ([]byte, int, error) {
 		}
 	}
 	sort.SliceStable(cues, func(i, j int) bool { return cues[i].StartMs < cues[j].StartMs })
+	cues = mergeShort(cues)
 	for i := range cues {
 		if i > 0 && cues[i].StartMs <= cues[i-1].StartMs {
 			cues[i].StartMs = cues[i-1].StartMs + 1
@@ -280,16 +364,16 @@ func buildSRT(segs []tSeg, videoMs int64) ([]byte, int, error) {
 		}
 		cues[i].EndMs = min(cues[i].EndMs, cues[i].StartMs+cueMaxMs)
 	}
-	// Never overlap the next line: end a gap before it when there is room,
-	// else where it starts.
+	// Never overlap the next line: end cueGapMs before it. When the next
+	// starts too soon for that (a merge didn't fit), it starts a little
+	// later instead, so the gap always holds and this line shows.
 	for i := 0; i+1 < len(cues); i++ {
-		next := cues[i+1].StartMs
-		if cues[i].EndMs > next-cueGapMs {
-			if next-cueGapMs > cues[i].StartMs {
-				cues[i].EndMs = next - cueGapMs
-			} else {
-				cues[i].EndMs = next
-			}
+		if cues[i+1].StartMs-cueGapMs < cues[i].StartMs+cueShortMs {
+			cues[i+1].StartMs = cues[i].StartMs + cueShortMs + cueGapMs
+			cues[i+1].EndMs = max(cues[i+1].EndMs, cues[i+1].StartMs+cueShortMs)
+		}
+		if next := cues[i+1].StartMs; cues[i].EndMs > next-cueGapMs {
+			cues[i].EndMs = next - cueGapMs
 		}
 	}
 	if len(cues) == 0 || (videoMs > longVideoMs && len(cues) < minCuesLong) {
@@ -303,6 +387,45 @@ func buildSRT(segs []tSeg, videoMs int64) ([]byte, int, error) {
 		}
 	}
 	return []byte(b.String()), len(cues), nil
+}
+
+// joinText joins two lines' text: with a space, unless both sides are in a
+// script written without them (Chinese, Japanese).
+func joinText(a, b string) string {
+	l, _ := utf8.DecodeLastRuneInString(a)
+	f, _ := utf8.DecodeRuneInString(b)
+	noSpace := func(r rune) bool { return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana) }
+	if noSpace(l) && noSpace(f) {
+		return a + b
+	}
+	return a + " " + b
+}
+
+// cueShortMs is the least a line shows when the next starts right after it
+// and the two don't fit one cue.
+const cueShortMs = 250
+
+// mergeShort joins a line into the next when the next starts before it could
+// last cueMinMs (with the gap), as Whisper's segments often do ("And silly
+// me," then "I thought we were going to undo"), and the two fit one cue: two
+// lines of cueLineRunes and cueMaxMs. Cues are sorted by start.
+func mergeShort(cues []Cue) []Cue {
+	out := make([]Cue, 0, len(cues))
+	for i := 0; i < len(cues); i++ {
+		c := cues[i]
+		for i+1 < len(cues) && cues[i+1].StartMs-c.StartMs < cueMinMs+cueGapMs {
+			n := cues[i+1]
+			ts := toks(cleanText(joinText(strings.ReplaceAll(c.Text, "\n", " "), strings.ReplaceAll(n.Text, "\n", " "))))
+			end := max(c.EndMs, n.EndMs)
+			if !fits(ts) || end-c.StartMs > cueMaxMs {
+				break
+			}
+			c = Cue{StartMs: c.StartMs, EndMs: end, Text: strings.Join(wrap(ts), "\n")}
+			i++
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 func srtStamp(ms int64) string {
