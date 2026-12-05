@@ -151,6 +151,13 @@ func newMKA(w io.Writer, t Track, max, durMs int64) (*mka, error) {
 	if int64(len(h)) > max {
 		return nil, corrupt("track header of %d bytes is over the %d byte cap", len(h), max)
 	}
+	// A seekable writer may already hold data: the Duration is found from
+	// where this file starts in it.
+	if s, ok := w.(io.Seeker); ok {
+		if at, err := s.Seek(0, io.SeekCurrent); err == nil {
+			durAt += at
+		}
+	}
 	n, err := w.Write(h)
 	return &mka{w: w, max: max, written: int64(n), durAt: durAt}, err
 }
@@ -213,10 +220,14 @@ func (m *mka) flush() error {
 }
 
 // close writes the last cluster and returns the bytes written in all. When
-// w can seek, the Duration becomes durMs, the length actually written.
+// w can seek and durMs > 0, the Duration becomes durMs, the length actually
+// written; otherwise the length asked for stays.
 func (m *mka) close(durMs int64) (int64, error) {
 	if err := m.flush(); err != nil {
 		return m.written, err
+	}
+	if durMs <= 0 {
+		return m.written, nil
 	}
 	ws, ok := m.w.(io.WriteSeeker)
 	if !ok {

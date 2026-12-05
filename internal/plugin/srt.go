@@ -389,6 +389,18 @@ func buildSRT(segs []tSeg, videoMs int64) ([]byte, int, error) {
 	return []byte(b.String()), len(cues), nil
 }
 
+// joinText joins two lines' text: with a space, unless both sides are in a
+// script written without them (Chinese, Japanese).
+func joinText(a, b string) string {
+	l, _ := utf8.DecodeLastRuneInString(a)
+	f, _ := utf8.DecodeRuneInString(b)
+	noSpace := func(r rune) bool { return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana) }
+	if noSpace(l) && noSpace(f) {
+		return a + b
+	}
+	return a + " " + b
+}
+
 // cueShortMs is the least a line shows when the next starts right after it
 // and the two don't fit one cue.
 const cueShortMs = 250
@@ -403,7 +415,7 @@ func mergeShort(cues []Cue) []Cue {
 		c := cues[i]
 		for i+1 < len(cues) && cues[i+1].StartMs-c.StartMs < cueMinMs+cueGapMs {
 			n := cues[i+1]
-			ts := toks(cleanText(strings.ReplaceAll(c.Text+" "+n.Text, "\n", " ")))
+			ts := toks(cleanText(joinText(strings.ReplaceAll(c.Text, "\n", " "), strings.ReplaceAll(n.Text, "\n", " "))))
 			end := max(c.EndMs, n.EndMs)
 			if !fits(ts) || end-c.StartMs > cueMaxMs {
 				break

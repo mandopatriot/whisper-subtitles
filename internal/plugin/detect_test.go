@@ -160,11 +160,14 @@ func TestDetectRunKeepRetry(t *testing.T) {
 	fd := &fakeDetect{answers: []detectAnswer{{"", 0, nil}}}
 	d, log := newTestDetector(t, fd)
 	k := detectKey{Folder: "movies", Path: "Film.mkv", Size: 10, MTime: 20, Track: 2}
+	d.ask(k, "x", engTrack())
+	d.ask(k, "x", engTrack()) // already waiting: not twice
+	if len(d.jobs) != 1 {
+		t.Fatalf("%d checks queued, want 1", len(d.jobs))
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { d.run(ctx); close(done) }()
-	d.ask(k, "x", engTrack())
-	d.ask(k, "x", engTrack()) // already waiting: not twice
 	waitFor(t, "the check", func() bool { _, ok := d.result(k); return ok })
 	cancel()
 	<-done

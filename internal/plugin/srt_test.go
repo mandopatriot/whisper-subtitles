@@ -439,3 +439,25 @@ func TestBuildSRTBalancedSplit(t *testing.T) {
 		t.Errorf("unbalanced: %q (%d) and %q (%d)", cues[0].Text, a, cues[1].Text, c)
 	}
 }
+
+// Lines in Chinese or Japanese join without a space; others with one.
+func TestJoinText(t *testing.T) {
+	for _, c := range [][3]string{
+		{"你好", "世界", "你好世界"},
+		{"こんにちは。", "元気？", "こんにちは。 元気？"}, // the 。 is not Han: a space
+		{"それは", "カメラ", "それはカメラ"},
+		{"And silly me,", "I thought", "And silly me, I thought"},
+		{"Hello", "世界", "Hello 世界"},
+	} {
+		if got := joinText(c[0], c[1]); got != c[2] {
+			t.Errorf("%q + %q = %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+	b, _, err := buildSRT([]tSeg{seg(1000, 1500, "你好"), seg(1800, 2500, "世界")}, 60_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cues := parseSRTBack(t, b); len(cues) != 1 || cues[0].Text != "你好世界" {
+		t.Errorf("joined Chinese: %+v", cues)
+	}
+}

@@ -163,6 +163,13 @@ type fakeWhisper struct {
 	queries   []string
 }
 
+// seen is a copy of the queries the server got, taken under its lock.
+func (f *fakeWhisper) seen() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.queries...)
+}
+
 func (f *fakeWhisper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	n := int(f.calls.Add(1))
 	f.absURI = r.RequestURI
@@ -513,8 +520,8 @@ func TestTranscribeVADRefused(t *testing.T) {
 		}
 	}
 	want := []string{asrQueryFor("en", true), asrQueryFor("en", false), asrQueryFor("en", false), asrQueryFor("en", false)}
-	if fmt.Sprint(fw.queries) != fmt.Sprint(want) {
-		t.Errorf("queries %v\nwant %v", fw.queries, want)
+	if got := fw.seen(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("queries %v\nwant %v", got, want)
 	}
 	if len(log) != 1 || !strings.Contains(log[0], "refused vad_filter") {
 		t.Errorf("log %q", log)
@@ -525,7 +532,7 @@ func TestTranscribeVADRefused(t *testing.T) {
 	if _, err := w.Transcribe(context.Background(), windowFile(t, []byte("mka")), ""); err == nil || w.noVAD.Load() {
 		t.Errorf("refused both ways: %v, noVAD %v", err, w.noVAD.Load())
 	}
-	if _, err := w.Transcribe(context.Background(), windowFile(t, []byte("mka")), ""); err != nil || !strings.Contains(both.queries[2], "vad_filter=true") {
-		t.Errorf("next call: %v, query %q", err, both.queries[2])
+	if _, err := w.Transcribe(context.Background(), windowFile(t, []byte("mka")), ""); err != nil || !strings.Contains(both.seen()[2], "vad_filter=true") {
+		t.Errorf("next call: %v, queries %q", err, both.seen())
 	}
 }

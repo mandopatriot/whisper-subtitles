@@ -48,10 +48,11 @@ Add a subtitle site of kind **Plugin** with the address
   lines wrap after such a mark when that is at most 8 characters less
   balanced, and a segment that needs more than one line is split into lines
   of about equal length, so no word is left alone. A line the next one
-  follows within a second is joined to it when both fit one line; otherwise
+  follows within a second is joined to it when both fit one line of the
+  subtitle (two rows of 42 characters, 7 seconds); otherwise
   lines show at least 1 second when there is room, and always keep 84 ms
   between them (the next one starting a little later if it must).
-- **Silence.** Every upload asks the server to skip silence before decoding
+- **Silence.** Every `/asr` upload asks the server to skip silence before decoding
   (`vad_filter`, which Whisper Pro ASR runs with Silero VAD). The plugin
   can't find silence itself without decoding the audio, so pieces are still
   uploaded whole. A server that refuses the option gets the request again
