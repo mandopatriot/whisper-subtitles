@@ -23,10 +23,13 @@ Add a subtitle site of kind **Plugin** with the address
 - **Untagged tracks.** A dialogue track with no language tag is offered once
   Whisper has heard which language it is. The first search for it asks for
   a check and offers nothing for that track; the check runs after every
-  transcription and sync, sending three 30-second pieces from the middle of
-  the video to the server's `/detect-language` (never more than 30 seconds:
-  Whisper Pro ASR's INTEL-WHISPER engine hangs on longer language checks), and a language at least two
-  of them name with a confidence of 0.8 or more is taken. A later search
+  transcription and sync, sending 30-second pieces from the middle of the
+  video to the server's `/detect-language` one at a time (never more than 30
+  seconds: Whisper Pro ASR's INTEL-WHISPER engine hangs on longer language
+  checks). The first piece that names a language with a confidence of 0.9
+  or more settles it; after one that is unsure or heard no speech the next
+  goes, up to three, and a language at least two of them name at 0.8 or
+  more is taken. A later search
   (or **Look for subtitles**) then offers it. A language a tagged dialogue
   track in the same file already has is never taken for an untagged one,
   since that is most likely another mix of the same dialogue. A check that

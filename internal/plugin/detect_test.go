@@ -109,7 +109,8 @@ func newTestDetector(t *testing.T, asr detectASR) (*langDetector, *syncBuf) {
 // and a window that fails have no vote; with no answer at all the check
 // is an error, asked again later.
 func TestDetectVotes(t *testing.T) {
-	en, fr := detectAnswer{"en", 0.91, nil}, detectAnswer{"fr", 0.95, nil}
+	// Under detectSureConfidence, so every window is sent and they vote.
+	en, fr := detectAnswer{"en", 0.85, nil}, detectAnswer{"fr", 0.88, nil}
 	silent, low := detectAnswer{"en", 0, nil}, detectAnswer{"en", 0.79, nil}
 	lost := detectAnswer{"", 0, errASRLost}
 	for _, c := range []struct {
@@ -144,8 +145,8 @@ func TestDetectVotes(t *testing.T) {
 		t.Errorf("stuck: %v after %d calls, want no error after 1", err, stuck.calls)
 	}
 	d, _ = newTestDetector(t, &fakeDetect{answers: []detectAnswer{en, en, en}})
-	if r, _ := d.check(context.Background(), detectJob{full: "x", track: engTrack()}); r.Confidence != 0.91 {
-		t.Errorf("confidence %v, want the mean 0.91", r.Confidence)
+	if r, _ := d.check(context.Background(), detectJob{full: "x", track: engTrack()}); r.Confidence != 0.85 {
+		t.Errorf("confidence %v, want the mean 0.85", r.Confidence)
 	}
 }
 
@@ -325,7 +326,7 @@ func TestDetectWindowsAre30s(t *testing.T) {
 		t.Fatal("30 s windows")
 	}
 	av := newFilmAV(100 * 60_000)
-	d := newLangDetector(t.TempDir(), &fakeDetect{answers: []detectAnswer{{"en", 0.9, nil}}}, newASRQueue(),
+	d := newLangDetector(t.TempDir(), &fakeDetect{answers: []detectAnswer{{"en", 0.85, nil}}}, newASRQueue(),
 		func(string) (video, io.Closer, error) { return av, io.NopCloser(nil), nil }, func(string, ...any) {})
 	if _, err := d.check(context.Background(), detectJob{full: "x", track: engTrack()}); err != nil {
 		t.Fatal(err)
@@ -337,6 +338,34 @@ func TestDetectWindowsAre30s(t *testing.T) {
 	for i, r := range av.reads {
 		if r.dur != 30_000 || r.from != starts[i]+30_000 {
 			t.Errorf("window %d: from %d for %d ms, want from %d for 30000", i+1, r.from, r.dur, starts[i]+30_000)
+		}
+	}
+}
+
+// The first window at 0.9 or more settles the check: nothing more is sent.
+// After one that is unsure, or heard no speech, the next window goes.
+func TestDetectStopsWhenSure(t *testing.T) {
+	if detectSureConfidence != 0.9 {
+		t.Fatal("0.9 settles a check")
+	}
+	sure := &fakeDetect{answers: []detectAnswer{{"en", 0.97, nil}, {"fr", 0.99, nil}}}
+	d, _ := newTestDetector(t, sure)
+	r, err := d.check(context.Background(), detectJob{full: "x", track: engTrack()})
+	if err != nil || r.Lang != "en" || r.Confidence != 0.97 || sure.calls != 1 {
+		t.Errorf("sure first window: %+v %v after %d calls, want en after 1", r, err, sure.calls)
+	}
+	for _, c := range []struct {
+		name  string
+		first detectAnswer
+	}{
+		{"unsure", detectAnswer{"en", 0.85, nil}},
+		{"no speech", detectAnswer{"en", 0, nil}},
+	} {
+		f := &fakeDetect{answers: []detectAnswer{c.first, {"en", 0.92, nil}, {"fr", 0.99, nil}}}
+		d, _ := newTestDetector(t, f)
+		r, err := d.check(context.Background(), detectJob{full: "x", track: engTrack()})
+		if err != nil || r.Lang != "en" || r.Confidence != 0.92 || f.calls != 2 {
+			t.Errorf("%s first window: %+v %v after %d calls, want en at 0.92 after 2", c.name, r, err, f.calls)
 		}
 	}
 }

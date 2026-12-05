@@ -16,9 +16,11 @@ import (
 )
 
 // Untagged audio tracks. A track with no language tag gets an offer once
-// Whisper has heard which language it is: three windows from the middle of
-// the video are sent to /detect-language, and a language at least
-// detectAgree of them name, each at detectMinConfidence or more, is taken.
+// Whisper has heard which language it is: windows from the middle of the
+// video are sent to /detect-language one by one. The first that names a
+// language at detectSureConfidence or more settles it; otherwise all three
+// are sent, and a language at least detectAgree of them name, each at
+// detectMinConfidence or more, is taken.
 // A search never waits for this: it asks for a check and answers without
 // the track, and a later search offers it. Checks go to the server after
 // every transcription and sync (prioDetect), one at a time.
@@ -33,6 +35,10 @@ const (
 	// the whole upload, which hung the server on a 90 s window.
 	detectWindowMs      = 30_000
 	detectMinConfidence = fitLangProbMin // as sure as a sync window must be
+	// detectSureConfidence settles a check with one window: the first that
+	// answers this sure ends it, and the others are sent only after a window
+	// that is unsure, heard no speech or failed.
+	detectSureConfidence = 0.9
 	// detectRetry is when a track no check could name is checked again.
 	detectRetry     = 7 * 24 * time.Hour
 	detectMaxTracks = 4  // untagged tracks checked in one file
@@ -208,6 +214,10 @@ func (d *langDetector) check(ctx context.Context, j detectJob) (detection, error
 			continue
 		}
 		answered++
+		if conf >= detectSureConfidence {
+			// Sure enough on its own: the other windows aren't sent.
+			return detection{Lang: lang, Confidence: conf, At: d.now().Unix()}, nil
+		}
 		if conf >= detectMinConfidence {
 			votes[lang] = append(votes[lang], conf)
 		}
