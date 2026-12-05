@@ -125,6 +125,9 @@ func TestDetectVotes(t *testing.T) {
 		{"under the floor", []detectAnswer{low, low, en}, "", false},
 		{"a window lost", []detectAnswer{lost, en, en}, "en", false},
 		{"no answer", []detectAnswer{lost, lost, lost}, "", true},
+		// A window the server got stuck on ends the check, remembered as not
+		// sure, so no search asks again before detectRetry.
+		{"stuck", []detectAnswer{{"", 0, errASRTimeout}, en, en}, "", false},
 	} {
 		d, _ := newTestDetector(t, &fakeDetect{answers: c.answers})
 		r, err := d.check(context.Background(), detectJob{key: detectKey{Path: "Film.mkv", Track: 2}, full: "x", track: engTrack()})
@@ -135,7 +138,12 @@ func TestDetectVotes(t *testing.T) {
 			t.Errorf("%s: no time", c.name)
 		}
 	}
-	d, _ := newTestDetector(t, &fakeDetect{answers: []detectAnswer{en, en, en}})
+	stuck := &fakeDetect{answers: []detectAnswer{{"", 0, errASRTimeout}, en, en}}
+	d, _ := newTestDetector(t, stuck)
+	if _, err := d.check(context.Background(), detectJob{full: "x", track: engTrack()}); err != nil || stuck.calls != 1 {
+		t.Errorf("stuck: %v after %d calls, want no error after 1", err, stuck.calls)
+	}
+	d, _ = newTestDetector(t, &fakeDetect{answers: []detectAnswer{en, en, en}})
 	if r, _ := d.check(context.Background(), detectJob{full: "x", track: engTrack()}); r.Confidence != 0.91 {
 		t.Errorf("confidence %v, want the mean 0.91", r.Confidence)
 	}

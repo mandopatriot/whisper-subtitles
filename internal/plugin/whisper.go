@@ -75,6 +75,10 @@ const (
 	// asrChunkTimeout is one transcription chunk's call: up to 2 min of
 	// audio, which INTEL-WHISPER decodes in about 15 s.
 	asrChunkTimeout = 10 * time.Minute
+	// asrDetectTimeout is one language check's call: 90 s of audio, which
+	// takes seconds. A check is a best effort and holds the one upload slot,
+	// so it gets far less than an upload.
+	asrDetectTimeout = 3 * time.Minute
 )
 
 // Whisper calls the owner's Whisper Pro ASR server through the plugin's
@@ -494,7 +498,9 @@ func cleanWindowFiles(dataDir string) {
 // confidence 0. Errors are typed as for Transcribe; a dropped connection is
 // not sent again: the next search asks again.
 func (w *Whisper) DetectLanguage(ctx context.Context, path string) (string, float64, error) {
-	body, _, err := w.postFile(ctx, w.HTTP, "/detect-language", path)
+	c := *w.HTTP
+	c.Timeout = asrDetectTimeout
+	body, _, err := w.postFile(ctx, &c, "/detect-language", path)
 	if err != nil {
 		return "", 0, err
 	}

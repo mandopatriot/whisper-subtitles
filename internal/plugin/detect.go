@@ -187,6 +187,13 @@ func (d *langDetector) check(ctx context.Context, j detectJob) (detection, error
 		if ctx.Err() != nil {
 			return detection{}, ctx.Err()
 		}
+		if errors.Is(err, errASRTimeout) {
+			// The server is stuck on it: send it nothing more, and don't
+			// ask again before detectRetry, or every search would.
+			d.logf("language check of %s, track %d: Whisper gave no answer in time (%v); no more windows sent, and checked again after %s",
+				j.key.Path, j.key.Track, err, detectRetry)
+			return detection{At: d.now().Unix()}, nil
+		}
 		if err != nil {
 			lastErr = err
 			continue

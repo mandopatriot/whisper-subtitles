@@ -556,7 +556,7 @@ func (m *MKV) remember(ms, pos int64) {
 // cap) plus one output cluster, whatever the file's size.
 func (m *MKV) Extract(t Track, startMs, durMs, maxBytes int64, w io.Writer) (Window, error) {
 	endMs := startMs + durMs
-	out, err := newMKA(w, t, maxBytes)
+	out, err := newMKA(w, t, maxBytes, durMs)
 	if err != nil {
 		return Window{}, err
 	}
@@ -671,7 +671,11 @@ func (m *MKV) Extract(t Track, startMs, durMs, maxBytes int64, w io.Writer) (Win
 			break
 		}
 	}
-	n, err := out.close()
+	written := int64(0)
+	if win.Blocks > 0 {
+		written = win.EndMs - win.BaseMs
+	}
+	n, err := out.close(written)
 	win.Bytes = n
 	if win.Blocks == 0 {
 		win.BaseMs, win.EndMs = startMs, startMs

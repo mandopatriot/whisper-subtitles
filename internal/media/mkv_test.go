@@ -670,3 +670,45 @@ func TestClusterLeadingElements(t *testing.T) {
 		t.Errorf("block before the timestamp: %v, want refused", err)
 	}
 }
+
+// A window says how long it is (Info's Duration): the length asked for,
+// then, when the output can seek, the length written. Whisper Pro ASR's
+// language check reads it with ffprobe and seeks past the end without it.
+func TestExtractWritesDuration(t *testing.T) {
+	src, _ := buildMKV(srcOpts{})
+	m, err := OpenMKV(bytes.NewReader(src), int64(len(src)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tr Track
+	for _, x := range m.Tracks {
+		if x.Audio {
+			tr = x
+		}
+	}
+	f, err := os.CreateTemp(t.TempDir(), "window-*.mka")
+	if err != nil {
+		t.Fatal(err)
+	}
+	win, err := m.Extract(tr, 10_000, 30_000, 64<<20, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	b, _ := os.ReadFile(f.Name())
+	back, err := OpenMKV(bytes.NewReader(b), int64(len(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := win.EndMs - win.BaseMs; back.DurationMs != want || want <= 0 {
+		t.Errorf("duration %d, want %d written", back.DurationMs, want)
+	}
+	var buf bytes.Buffer // can't seek: the length asked for
+	if _, err := m.Extract(tr, 10_000, 30_000, 64<<20, &buf); err != nil {
+		t.Fatal(err)
+	}
+	back, err = OpenMKV(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil || back.DurationMs != 30_000 {
+		t.Errorf("unseekable: duration %d, %v; want 30000", back.DurationMs, err)
+	}
+}
