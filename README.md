@@ -18,9 +18,19 @@ Add a subtitle site of kind **Plugin** with the address
 `plugin://whisper-subtitles`. HolyArrs then searches it like any other site.
 
 - **What is offered.** One subtitle for each wanted language spoken in one of
-  the video's audio tracks. Only enabled tracks tagged with a language count;
-  untagged tracks, commentary and audio description are never offered.
-  Searching reads only the video's header and never calls Whisper.
+  the video's audio tracks. Commentary and audio description are never
+  offered. Searching reads only the video's header and never calls Whisper.
+- **Untagged tracks.** A dialogue track with no language tag is offered once
+  Whisper has heard which language it is. The first search for it asks for
+  a check and offers nothing for that track; the check runs after every
+  transcription and sync, sending three 90-second pieces from the middle of
+  the video to the server's `/detect-language`, and a language at least two
+  of them name with a confidence of 0.8 or more is taken. A later search
+  (or **Look for subtitles**) then offers it. A language a tagged dialogue
+  track in the same file already has is never taken for an untagged one,
+  since that is most likely another mix of the same dialogue. A check that
+  named no language is tried again after 7 days; checks are kept in the
+  plugin's data folder.
 - **How it is written.** When HolyArrs picks an offer, the plugin sends the
   track to Whisper in 90-second pieces (with 15 seconds more on each side, so
   speech across a cut is heard whole), always with the track's language. The
@@ -28,7 +38,16 @@ Add a subtitle site of kind **Plugin** with the address
   lossless one. Pieces stop at 64 MiB, so a lossless track is sent in shorter
   pieces. The SRT is built from Whisper's timed segments: at most two lines
   of 42 characters and 7 seconds per line, split at word timings when the
-  server gives them.
+  server gives them. A line that must be split ends after the last sentence
+  end that leaves it at least a third full, else after the last clause mark
+  (comma, semicolon, colon or dash), else where the limits fall; its two
+  lines wrap after such a mark when that is at most 8 characters less
+  balanced. Lines are at least 1 second long, with 84 ms between them.
+- **Silence.** Every upload asks the server to skip silence before decoding
+  (`vad_filter`, which Whisper Pro ASR runs with Silero VAD). The plugin
+  can't find silence itself without decoding the audio, so pieces are still
+  uploaded whole. A server that refuses the option gets the request again
+  without it, and none of it from then on until the plugin restarts.
 - **What is left out.** Segments Whisper marks as likely not speech: a
   `no_speech_prob` above 0.6 together with an `avg_logprob` below -1.0
   (Whisper's own silence rule), or a `no_speech_prob` above 0.9 on its own.

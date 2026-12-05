@@ -115,6 +115,47 @@ func joinToks(ts []tok) string {
 
 func runes(ts []tok) int { return utf8.RuneCountInString(joinToks(ts)) }
 
+// Where a line breaks. A cue that must end does so after the last sentence
+// end that leaves it at least breakMinFill runes, else after the last clause
+// mark that does, else where the limits make it; a two-line cue wraps after
+// a mark when that line is at most wrapSlack runes longer than the most
+// balanced wrap.
+const (
+	breakMinFill = cueLineRunes * cueLines / 3
+	wrapSlack    = 8
+)
+
+// breakAfter is how good a place the end of word w is to break: 2 at the
+// end of a sentence, 1 at a clause mark, 0 elsewhere. Closing quotes and
+// brackets after the mark don't count.
+func breakAfter(w string) int {
+	w = strings.TrimRight(w, `"')]}»”’`)
+	r, _ := utf8.DecodeLastRuneInString(w)
+	switch {
+	case w == "":
+		return 0
+	case strings.ContainsRune(".?!…", r):
+		return 2
+	case strings.ContainsRune(",;:—–", r), w == "-":
+		return 1
+	}
+	return 0
+}
+
+// cutAt gives how many of ts to keep in a cue that must end before
+// len(ts): after the last sentence end leaving breakMinFill runes, else the
+// last clause mark, else all of them.
+func cutAt(ts []tok) int {
+	for _, want := range []int{2, 1} {
+		for k := len(ts) - 1; k >= 1; k-- {
+			if breakAfter(ts[k-1].s) == want && runes(ts[:k]) >= breakMinFill {
+				return k
+			}
+		}
+	}
+	return len(ts)
+}
+
 // wrap breaks a line into display lines of at most cueLineRunes: as two
 // balanced lines when it can, else greedily.
 func wrap(ts []tok) []string {
@@ -130,6 +171,22 @@ func wrap(ts []tok) []string {
 		if a <= cueLineRunes && b <= cueLineRunes && max(a, b) < bestLen {
 			best, bestLen = k, max(a, b)
 		}
+	}
+	// A wrap after a mark, if it isn't much less balanced: the strongest
+	// mark, then the most balanced.
+	markK, markStrength, markLen := -1, 0, math.MaxInt
+	for k := 1; best > 0 && k < len(ts); k++ {
+		a, b := runes(ts[:k]), runes(ts[k:])
+		st := breakAfter(ts[k-1].s)
+		if st == 0 || a > cueLineRunes || b > cueLineRunes || max(a, b) > bestLen+wrapSlack {
+			continue
+		}
+		if st > markStrength || st == markStrength && max(a, b) < markLen {
+			markK, markStrength, markLen = k, st, max(a, b)
+		}
+	}
+	if markK > 0 {
+		best = markK
 	}
 	if best > 0 {
 		return []string{joinToks(ts[:best]), joinToks(ts[best:])}
@@ -178,32 +235,51 @@ func cuesByWords(words []tWord) []Cue {
 	}
 	sort.SliceStable(ws, func(i, j int) bool { return ws[i].StartMs < ws[j].StartMs })
 	var out []Cue
-	var raw strings.Builder
-	var first, last tWord
-	n := 0
-	flush := func() {
-		if n > 0 {
-			out = append(out, Cue{StartMs: first.StartMs, EndMs: last.EndMs, Text: strings.Join(wrap(toks(cleanText(raw.String()))), "\n")})
+	var cur []tWord
+	cueOf := func(c []tWord) Cue {
+		var b strings.Builder
+		for _, w := range c {
+			b.WriteString(w.Text) // words carry their own leading space
 		}
-		raw.Reset()
-		n = 0
+		return Cue{StartMs: c[0].StartMs, EndMs: c[len(c)-1].EndMs, Text: strings.Join(wrap(toks(cleanText(b.String()))), "\n")}
 	}
-	for _, w := range ws {
-		if n > 0 {
-			// Words carry their own leading space, so they are joined as sent.
-			next := raw.String() + w.Text
-			if !fits(toks(cleanText(next))) || w.EndMs-first.StartMs > cueMaxMs {
-				flush()
+	text := func(c []tWord) []tok {
+		var b strings.Builder
+		for _, w := range c {
+			b.WriteString(w.Text)
+		}
+		return toks(cleanText(b.String()))
+	}
+	// cutWords keeps the words of c up to a good break (cutAt, counted in
+	// words: a word too long for a line makes more than one tok).
+	cutWords := func(c []tWord) int {
+		ts := text(c)
+		keep := cutAt(ts)
+		if keep == len(ts) {
+			return len(c)
+		}
+		for k := 1; k < len(c); k++ {
+			if len(text(c[:k])) == keep {
+				return k
 			}
 		}
-		if n == 0 {
-			first = w
-		}
-		raw.WriteString(w.Text)
-		last = w
-		n++
+		return len(c)
 	}
-	flush()
+	for _, w := range ws {
+		for len(cur) > 0 {
+			next := append(cur[:len(cur):len(cur)], w)
+			if fits(text(next)) && w.EndMs-cur[0].StartMs <= cueMaxMs {
+				break
+			}
+			k := cutWords(cur)
+			out = append(out, cueOf(cur[:k]))
+			cur = cur[k:]
+		}
+		cur = append(cur, w)
+	}
+	if len(cur) > 0 {
+		out = append(out, cueOf(cur))
+	}
 	return out
 }
 
@@ -215,9 +291,10 @@ func cuesByChars(s tSeg, ts []tok) []Cue {
 	var pieces [][]tok
 	var cur []tok
 	for _, t := range ts {
-		if len(cur) > 0 && (runes(cur) >= target || !fits(append(cur[:len(cur):len(cur)], t))) {
-			pieces = append(pieces, cur)
-			cur = nil
+		for len(cur) > 0 && (runes(cur) >= target || !fits(append(cur[:len(cur):len(cur)], t))) {
+			k := cutAt(cur)
+			pieces = append(pieces, cur[:k])
+			cur = cur[k:]
 		}
 		cur = append(cur, t)
 	}

@@ -312,3 +312,89 @@ func TestBuildSRTPunctuationOnly(t *testing.T) {
 		t.Errorf("kept %q, want %s", got, want)
 	}
 }
+
+func TestBreakAfter(t *testing.T) {
+	if breakMinFill != 28 || wrapSlack != 8 {
+		t.Fatal("a third of two 42-rune lines, and 8 runes of slack")
+	}
+	for w, want := range map[string]int{
+		"done.": 2, "really?": 2, "now!": 2, "so…": 2, `said."`: 2, "(right.)": 2, "yes!”": 2,
+		"well,": 1, "first;": 1, "this:": 1, "then—": 1, "–": 1, "-": 1,
+		"word": 0, "Mr": 0, "it's": 0, "": 0, `"`: 0,
+	} {
+		if got := breakAfter(w); got != want {
+			t.Errorf("%q: %d, want %d", w, got, want)
+		}
+	}
+}
+
+func TestCutAt(t *testing.T) {
+	ts := toks("I told you about the ships yesterday. Then, before dawn, we sailed out past the cape")
+	k := cutAt(ts)
+	if got := joinToks(ts[:k]); got != "I told you about the ships yesterday." {
+		t.Errorf("sentence: %q", got)
+	}
+	// A sentence end too early (under a third full) loses to a clause mark.
+	ts = toks("Yes. I told you about the ships, and then we sailed out past the cape at dawn")
+	if got := joinToks(ts[:cutAt(ts)]); got != "Yes. I told you about the ships," {
+		t.Errorf("clause: %q", got)
+	}
+	// No mark: everything (the cue ends where the limits make it).
+	ts = toks("we sailed out past the cape at dawn and then on to the islands beyond")
+	if cutAt(ts) != len(ts) {
+		t.Errorf("no mark: %d of %d", cutAt(ts), len(ts))
+	}
+}
+
+func TestWrapAtMarks(t *testing.T) {
+	// Balanced would split mid-clause; the comma is 4 runes less balanced.
+	got := wrap(toks("If the fleet comes at dawn, we hold the narrows until night"))
+	if len(got) != 2 || got[0] != "If the fleet comes at dawn," || got[1] != "we hold the narrows until night" {
+		t.Errorf("clause wrap %q", got)
+	}
+	// A mark far from the middle loses to balance.
+	got = wrap(toks("No, the fleet comes at dawn and we hold the narrows until night"))
+	if len(got) != 2 || got[0] == "No," {
+		t.Errorf("unbalanced mark taken: %q", got)
+	}
+	for _, l := range got {
+		if utf8.RuneCountInString(l) > cueLineRunes {
+			t.Errorf("line %q over %d runes", l, cueLineRunes)
+		}
+	}
+}
+
+// A segment too long for one cue is split at its sentence end, by word
+// timings or by characters, within every limit and losing no word.
+func TestBuildSRTSplitsAtSentences(t *testing.T) {
+	text := "I told you about the ships we saw out on the water yesterday. Then before dawn we sailed out past the cape and on to the islands beyond the reef"
+	words := strings.Fields(text)
+	var ws []tWord
+	at := int64(10_000)
+	for _, w := range words {
+		ws = append(ws, tWord{StartMs: at, EndMs: at + 300, Text: " " + w})
+		at += 350
+	}
+	for _, withWords := range []bool{true, false} {
+		s := tSeg{StartMs: 10_000, EndMs: at, Text: text}
+		if withWords {
+			s.Words = ws
+		}
+		b, _, err := buildSRT([]tSeg{s}, 60_000) // under longVideoMs: one segment is enough
+		if err != nil {
+			t.Fatal(err)
+		}
+		cues := parseSRTBack(t, b)
+		checkCueLimits(t, cues)
+		if len(cues) < 2 || !strings.HasSuffix(strings.ReplaceAll(cues[0].Text, "\n", " "), "yesterday.") {
+			t.Errorf("words %v: first cue %q, want it to end at the sentence", withWords, cues[0].Text)
+		}
+		var all []string
+		for _, c := range cues {
+			all = append(all, strings.Fields(c.Text)...)
+		}
+		if strings.Join(all, " ") != text {
+			t.Errorf("words %v: text %q", withWords, strings.Join(all, " "))
+		}
+	}
+}
