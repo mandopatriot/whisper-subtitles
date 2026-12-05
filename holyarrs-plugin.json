@@ -11,7 +11,7 @@
     "To get subtitles written from the audio, add a subtitle site of kind Plugin with the address plugin://whisper-subtitles.",
     "Each saved or upgraded subtitle scoring under the threshold is checked and synced when sure. Subtitles this plugin wrote are not checked again.",
     "To check titles by hand, list their ids in Check these titles and save.",
-    "An untagged audio track is offered on a later search, once a check has heard its language; commentary and audio description never are.",
+    "An untagged track is offered on a later search once a check hears its language, unless a tagged track has it; never commentary or audio description.",
     "Sync is precise with word timings from Faster-Whisper engines. INTEL-WHISPER gives phrases unless INTEL_WORD_TIMESTAMPS=true: then it fixes 1 second or more.",
     "Subtitles written from phrase timings can be up to half a second off."
   ],
