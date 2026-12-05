@@ -256,16 +256,7 @@ func (w *Whisper) transcribe(ctx context.Context, hc *http.Client, path, lang st
 	if lang != "" && !validLang(lang) {
 		return Transcript{}, fmt.Errorf("%w: language %q is not a language code", ErrASR, lang)
 	}
-	vad := !w.noVAD.Load()
-	tr, retry, err := w.transcribeOnce(ctx, hc, path, lang, vad)
-	if vad && refusedOption(err) {
-		// The server may not know vad_filter: the same request without it.
-		tr, retry, err = w.transcribeOnce(ctx, hc, path, lang, false)
-		vad = false
-		if err == nil && !w.noVAD.Swap(true) {
-			w.logf("Whisper server %s refused vad_filter but took the request without it; silence is no longer skipped before decoding, until the plugin restarts", w.Base)
-		}
-	}
+	tr, retry, err := w.sendVAD(ctx, hc, path, lang)
 	if err == nil || !retry {
 		return tr, err
 	}
@@ -275,11 +266,31 @@ func (w *Whisper) transcribe(ctx context.Context, hc *http.Client, path, lang st
 		return Transcript{}, ctx.Err()
 	case <-time.After(w.RetryWait):
 	}
-	tr, _, err = w.transcribeOnce(ctx, hc, path, lang, vad)
+	tr, _, err = w.sendVAD(ctx, hc, path, lang)
 	if err != nil && ctx.Err() == nil {
 		w.logf("%s: sent again, it failed too: %v", uploadName(ctx), err)
 	}
 	return tr, err
+}
+
+// sendVAD sends the upload once, with vad_filter unless the server refused
+// it before. A refusal (400 or 422) gets the same request without it; when
+// that is taken, vad_filter isn't sent to this server again until restart.
+// retry says whether the connection dropped.
+func (w *Whisper) sendVAD(ctx context.Context, hc *http.Client, path, lang string) (Transcript, bool, error) {
+	if w.noVAD.Load() {
+		return w.transcribeOnce(ctx, hc, path, lang, false)
+	}
+	tr, retry, err := w.transcribeOnce(ctx, hc, path, lang, true)
+	if !refusedOption(err) {
+		return tr, retry, err
+	}
+	// The server may not know vad_filter: the same request without it.
+	tr, retry, err = w.transcribeOnce(ctx, hc, path, lang, false)
+	if err == nil && !w.noVAD.Swap(true) {
+		w.logf("Whisper server %s refused vad_filter but took the request without it; silence is no longer skipped before decoding, until the plugin restarts", w.Base)
+	}
+	return tr, retry, err
 }
 
 // refusedOption says whether err is the server refusing the request as

@@ -120,7 +120,7 @@ func TestUntaggedDialogue(t *testing.T) {
 	ad.Name = "Audio Description"
 	off := a(8, "und")
 	off.Enabled = false
-	tracks := []Track{a(1, "eng"), a(2, "und"), a(3, "zxx"), com, def, ad, off, a(9, "mul")}
+	tracks := []Track{a(1, "eng"), a(2, "und"), a(3, "zxx"), com, def, ad, off, a(9, "mul"), a(10, "xyz")} // xyz: set, just not known
 	var got []uint64
 	for _, t := range UntaggedDialogue(tracks) {
 		got = append(got, t.Number)

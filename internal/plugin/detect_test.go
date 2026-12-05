@@ -169,6 +169,7 @@ func TestDetectRunKeepRetry(t *testing.T) {
 	done := make(chan struct{})
 	go func() { d.run(ctx); close(done) }()
 	waitFor(t, "the check", func() bool { _, ok := d.result(k); return ok })
+	waitFor(t, "its log line", func() bool { return strings.Contains(log.String(), "no language was sure enough") })
 	cancel()
 	<-done
 	if fd.calls != detectWindows {
@@ -370,5 +371,16 @@ func TestDetectStopsWhenSure(t *testing.T) {
 		if err != nil || r.Lang != "en" || r.Confidence != 0.92 || f.calls != 2 {
 			t.Errorf("%s first window: %+v %v after %d calls, want en at 0.92 after 2", c.name, r, err, f.calls)
 		}
+	}
+}
+
+// A video shorter than a check window is checked from its start.
+func TestDetectShortVideo(t *testing.T) {
+	av := newFilmAV(20_000)
+	d := newLangDetector(t.TempDir(), &fakeDetect{answers: []detectAnswer{{"en", 0.95, nil}}}, newASRQueue(),
+		func(string) (video, io.Closer, error) { return av, io.NopCloser(nil), nil }, func(string, ...any) {})
+	r, err := d.check(context.Background(), detectJob{full: "x", track: engTrack()})
+	if err != nil || r.Lang != "en" || len(av.reads) != 1 || av.reads[0].from != 0 {
+		t.Errorf("%+v %v, reads %+v; want en from 0", r, err, av.reads)
 	}
 }

@@ -197,7 +197,8 @@ func (d *langDetector) check(ctx context.Context, j detectJob) (detection, error
 	answered := 0
 	var lastErr error
 	for i, st := range detectStarts(v.Duration()) {
-		st += (media.WindowMs - durMs) / 2 // the middle of the usual window
+		// The middle of the usual window, or of what the video has of it.
+		st += max(0, (min(media.WindowMs, v.Duration()-st)-durMs)/2)
 		lang, conf, err := d.window(ctx, fmt.Sprintf("language check of %s, track %d, window %d of %d", j.key.Path, j.key.Track, i+1, detectWindows), v, j.track, st, durMs)
 		if ctx.Err() != nil {
 			return detection{}, ctx.Err()

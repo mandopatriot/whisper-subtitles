@@ -536,3 +536,41 @@ func TestTranscribeVADRefused(t *testing.T) {
 		t.Errorf("next call: %v, queries %q", err, both.seen())
 	}
 }
+
+// A dropped connection's resend gets the same VAD handling: refused, it is
+// sent once more without vad_filter, and that is remembered.
+func TestTranscribeVADAfterDrop(t *testing.T) {
+	var mu sync.Mutex
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		queries = append(queries, r.URL.RawQuery)
+		n := len(queries)
+		mu.Unlock()
+		io.Copy(io.Discard, r.Body)
+		switch {
+		case n == 1: // the connection drops
+			hj, _ := w.(http.Hijacker)
+			c, _, _ := hj.Hijack()
+			c.Close()
+		case strings.Contains(r.URL.RawQuery, "vad_filter"):
+			http.Error(w, `{"detail":"unknown field vad_filter"}`, http.StatusUnprocessableEntity)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(fixture(t, "whisper_asr_json.json"))
+		}
+	}))
+	defer srv.Close()
+	w := newWhisper(srv.URL)
+	w.RetryWait = 10 * time.Millisecond
+	if _, err := w.Transcribe(context.Background(), windowFile(t, []byte("mka")), "en"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := append([]string(nil), queries...)
+	mu.Unlock()
+	want := []string{asrQueryFor("en", true), asrQueryFor("en", true), asrQueryFor("en", false)}
+	if fmt.Sprint(got) != fmt.Sprint(want) || !w.noVAD.Load() {
+		t.Errorf("queries %v, noVAD %v; want %v and remembered", got, w.noVAD.Load(), want)
+	}
+}
