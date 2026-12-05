@@ -265,10 +265,16 @@ func cuesByWords(words []tWord) []Cue {
 		}
 		return len(c)
 	}
+	// As many cues as the limits need, each aimed at an equal share, so a
+	// segment a little too long for one cue doesn't leave a word alone.
+	total := runes(text(ws))
+	n := max(int(math.Ceil(float64(total)/float64(cueLineRunes*cueLines))),
+		int(math.Ceil(float64(ws[len(ws)-1].EndMs-ws[0].StartMs)/cueMaxMs)), 1)
+	target := int(math.Ceil(float64(total) / float64(n)))
 	for _, w := range ws {
 		for len(cur) > 0 {
 			next := append(cur[:len(cur):len(cur)], w)
-			if fits(text(next)) && w.EndMs-cur[0].StartMs <= cueMaxMs {
+			if fits(text(next)) && w.EndMs-cur[0].StartMs <= cueMaxMs && (n == 1 || runes(text(cur)) < target) {
 				break
 			}
 			k := cutWords(cur)
@@ -348,6 +354,7 @@ func buildSRT(segs []tSeg, videoMs int64) ([]byte, int, error) {
 		}
 	}
 	sort.SliceStable(cues, func(i, j int) bool { return cues[i].StartMs < cues[j].StartMs })
+	cues = mergeShort(cues)
 	for i := range cues {
 		if i > 0 && cues[i].StartMs <= cues[i-1].StartMs {
 			cues[i].StartMs = cues[i-1].StartMs + 1
@@ -357,16 +364,16 @@ func buildSRT(segs []tSeg, videoMs int64) ([]byte, int, error) {
 		}
 		cues[i].EndMs = min(cues[i].EndMs, cues[i].StartMs+cueMaxMs)
 	}
-	// Never overlap the next line: end a gap before it when there is room,
-	// else where it starts.
+	// Never overlap the next line: end cueGapMs before it. When the next
+	// starts too soon for that (a merge didn't fit), it starts a little
+	// later instead, so the gap always holds and this line shows.
 	for i := 0; i+1 < len(cues); i++ {
-		next := cues[i+1].StartMs
-		if cues[i].EndMs > next-cueGapMs {
-			if next-cueGapMs > cues[i].StartMs {
-				cues[i].EndMs = next - cueGapMs
-			} else {
-				cues[i].EndMs = next
-			}
+		if cues[i+1].StartMs-cueGapMs < cues[i].StartMs+cueShortMs {
+			cues[i+1].StartMs = cues[i].StartMs + cueShortMs + cueGapMs
+			cues[i+1].EndMs = max(cues[i+1].EndMs, cues[i+1].StartMs+cueShortMs)
+		}
+		if next := cues[i+1].StartMs; cues[i].EndMs > next-cueGapMs {
+			cues[i].EndMs = next - cueGapMs
 		}
 	}
 	if len(cues) == 0 || (videoMs > longVideoMs && len(cues) < minCuesLong) {
@@ -380,6 +387,33 @@ func buildSRT(segs []tSeg, videoMs int64) ([]byte, int, error) {
 		}
 	}
 	return []byte(b.String()), len(cues), nil
+}
+
+// cueShortMs is the least a line shows when the next starts right after it
+// and the two don't fit one cue.
+const cueShortMs = 250
+
+// mergeShort joins a line into the next when the next starts before it could
+// last cueMinMs (with the gap), as Whisper's segments often do ("And silly
+// me," then "I thought we were going to undo"), and the two fit one cue: two
+// lines of cueLineRunes and cueMaxMs. Cues are sorted by start.
+func mergeShort(cues []Cue) []Cue {
+	out := make([]Cue, 0, len(cues))
+	for i := 0; i < len(cues); i++ {
+		c := cues[i]
+		for i+1 < len(cues) && cues[i+1].StartMs-c.StartMs < cueMinMs+cueGapMs {
+			n := cues[i+1]
+			ts := toks(cleanText(strings.ReplaceAll(c.Text+" "+n.Text, "\n", " ")))
+			end := max(c.EndMs, n.EndMs)
+			if !fits(ts) || end-c.StartMs > cueMaxMs {
+				break
+			}
+			c = Cue{StartMs: c.StartMs, EndMs: end, Text: strings.Join(wrap(ts), "\n")}
+			i++
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 func srtStamp(ms int64) string {

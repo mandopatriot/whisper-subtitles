@@ -42,7 +42,11 @@ Add a subtitle site of kind **Plugin** with the address
   end that leaves it at least a third full, else after the last clause mark
   (comma, semicolon, colon or dash), else where the limits fall; its two
   lines wrap after such a mark when that is at most 8 characters less
-  balanced. Lines are at least 1 second long, with 84 ms between them.
+  balanced, and a segment that needs more than one line is split into lines
+  of about equal length, so no word is left alone. A line the next one
+  follows within a second is joined to it when both fit one line; otherwise
+  lines show at least 1 second when there is room, and always keep 84 ms
+  between them (the next one starting a little later if it must).
 - **Silence.** Every upload asks the server to skip silence before decoding
   (`vad_filter`, which Whisper Pro ASR runs with Silero VAD). The plugin
   can't find silence itself without decoding the audio, so pieces are still
