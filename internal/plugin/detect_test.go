@@ -317,3 +317,26 @@ func TestMakeUntagged(t *testing.T) {
 		}
 	}
 }
+
+// A check sends 30 s windows, the middle of the usual ones: never more,
+// since INTEL-WHISPER's detect_language hangs on longer audio.
+func TestDetectWindowsAre30s(t *testing.T) {
+	if detectWindowMs != 30_000 {
+		t.Fatal("30 s windows")
+	}
+	av := newFilmAV(100 * 60_000)
+	d := newLangDetector(t.TempDir(), &fakeDetect{answers: []detectAnswer{{"en", 0.9, nil}}}, newASRQueue(),
+		func(string) (video, io.Closer, error) { return av, io.NopCloser(nil), nil }, func(string, ...any) {})
+	if _, err := d.check(context.Background(), detectJob{full: "x", track: engTrack()}); err != nil {
+		t.Fatal(err)
+	}
+	starts := detectStarts(100 * 60_000)
+	if len(av.reads) != detectWindows {
+		t.Fatalf("%d reads", len(av.reads))
+	}
+	for i, r := range av.reads {
+		if r.dur != 30_000 || r.from != starts[i]+30_000 {
+			t.Errorf("window %d: from %d for %d ms, want from %d for 30000", i+1, r.from, r.dur, starts[i]+30_000)
+		}
+	}
+}

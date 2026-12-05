@@ -23,8 +23,15 @@ import (
 // the track, and a later search offers it. Checks go to the server after
 // every transcription and sync (prioDetect), one at a time.
 const (
-	detectWindows       = 3
-	detectAgree         = 2
+	detectWindows = 3
+	detectAgree   = 2
+	// detectWindowMs is the audio one check window sends: the middle 30 s
+	// of a usual window. Whisper detects a language from 30 s anyway, and
+	// Whisper Pro ASR's INTEL-WHISPER engine never returns from
+	// detect_language given more (ventura8/Whisper-Pro-ASR#30, fixed by
+	// PR #31, not merged as of 2026-12-05): its fallback hands the engine
+	// the whole upload, which hung the server on a 90 s window.
+	detectWindowMs      = 30_000
 	detectMinConfidence = fitLangProbMin // as sure as a sync window must be
 	// detectRetry is when a track no check could name is checked again.
 	detectRetry     = 7 * 24 * time.Hour
@@ -179,10 +186,12 @@ func (d *langDetector) check(ctx context.Context, j detectJob) (detection, error
 	if err != nil {
 		return detection{At: d.now().Unix()}, nil // too large to send: never sure
 	}
+	durMs = min(durMs, detectWindowMs)
 	votes := map[string][]float64{}
 	answered := 0
 	var lastErr error
 	for i, st := range detectStarts(v.Duration()) {
+		st += (media.WindowMs - durMs) / 2 // the middle of the usual window
 		lang, conf, err := d.window(ctx, fmt.Sprintf("language check of %s, track %d, window %d of %d", j.key.Path, j.key.Track, i+1, detectWindows), v, j.track, st, durMs)
 		if ctx.Err() != nil {
 			return detection{}, ctx.Err()
