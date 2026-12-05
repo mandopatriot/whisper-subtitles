@@ -138,6 +138,9 @@ type maker struct {
 	queue   *asrQueue
 	cache   *madeCache
 	logf    func(format string, args ...any)
+	// detect, when set, knows untagged tracks' languages: a make of one
+	// needs its check to agree with the offer.
+	detect *langDetector
 	// pieceMs is the audio each upload owns; 0 means chunkMs.
 	pieceMs int64
 }
@@ -224,6 +227,18 @@ func (m *maker) make(ctx context.Context, r makeReq) ([]byte, error) {
 		return nil, rule("the video has no track %d any more", k.Track)
 	case !t.Dialogue():
 		return nil, rule("track %d is not a dialogue audio track", k.Track)
+	case media.BaseLanguage(t.Language) == "":
+		// Untagged: only the plugin's own check says what it is.
+		if m.detect == nil {
+			return nil, rule("track %d has no language tag", k.Track)
+		}
+		dk := detectKey{Folder: r.Folder, Path: r.Path, Size: k.Size, MTime: k.MTime, Track: k.Track}
+		if got, _, why := m.detect.untaggedLanguage(dk, v.AllTracks()); got != k.Lang {
+			if why == "" {
+				why = fmt.Sprintf("its check found %s", got)
+			}
+			return nil, rule("untagged track %d is not %s by the plugin's check: %s", k.Track, k.Lang, why)
+		}
 	case media.BaseLanguage(t.Language) != k.Lang:
 		return nil, rule("track %d is %q, not %s", k.Track, t.Language, k.Lang)
 	}

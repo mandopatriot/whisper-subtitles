@@ -56,6 +56,8 @@ type app struct {
 	// site is the subtitle site, nil when transcribe is off or there is no
 	// Whisper address.
 	site *siteServer
+	// detect checks untagged tracks' languages for the site; nil with it.
+	detect *langDetector
 }
 
 func newApp(dataDir string, set Settings, ha *HolyArrs, folders []Folder, out io.Writer) (*app, error) {
@@ -76,8 +78,9 @@ func newApp(dataDir string, set Settings, ha *HolyArrs, folders []Folder, out io
 		k.asr = w
 		q.watchDown(w.Ready, a.logf)
 		if set.Transcribe {
-			s := &searcher{set: set, folders: folders, tracks: newTrackCache(openVideo), wait: searchWait, logf: a.logf}
-			mk := &maker{dataDir: dataDir, folders: folders, open: openVideo, asr: w, queue: q, cache: newMadeCache(dataDir), logf: a.logf}
+			a.detect = newLangDetector(dataDir, w, q, openVideo, a.logf)
+			s := &searcher{set: set, folders: folders, tracks: newTrackCache(openVideo), wait: searchWait, logf: a.logf, detect: a.detect}
+			mk := &maker{dataDir: dataDir, folders: folders, open: openVideo, asr: w, queue: q, cache: newMadeCache(dataDir), logf: a.logf, detect: a.detect}
 			a.site = newSiteServer(ha, s, mk, a.logf, a.jobTimeout)
 		}
 	}
@@ -397,6 +400,8 @@ func (a *app) run(ctx context.Context, r io.Reader) error {
 	if a.site != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); a.site.run(ctx) }()
+		wg.Add(1)
+		go func() { defer wg.Done(); a.detect.run(ctx) }()
 	}
 	for range workers {
 		wg.Add(1)

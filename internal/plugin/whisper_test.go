@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,7 +155,12 @@ type fakeWhisper struct {
 	status []int // answers in turn; then 200
 	got    []byte
 	absURI string // the request line's target, as a proxy sees it
-	query  string // the query string wanted; asrQuery when empty
+	query  string // the query string wanted; asrQuery (with or without vad_filter) when empty
+	// refuseVAD answers 422 to every request asking for vad_filter, as a
+	// server that doesn't know the option might.
+	refuseVAD bool
+	mu        sync.Mutex
+	queries   []string
 }
 
 func (f *fakeWhisper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -164,12 +170,19 @@ func (f *fakeWhisper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "ready")
 		return
 	}
+	f.mu.Lock()
+	f.queries = append(f.queries, r.URL.RawQuery)
+	f.mu.Unlock()
 	want := f.query
 	if want == "" {
-		want = asrQuery
+		want = asrQueryFor(r.URL.Query().Get("language"), strings.Contains(r.URL.RawQuery, "vad_filter"))
 	}
 	if r.Method != http.MethodPost || r.URL.Path != "/asr" || r.URL.RawQuery != want {
 		f.t.Errorf("request %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+	}
+	if f.refuseVAD && strings.Contains(r.URL.RawQuery, "vad_filter") {
+		http.Error(w, `{"detail":"unknown field vad_filter"}`, http.StatusUnprocessableEntity)
+		return
 	}
 	if r.ContentLength <= 0 || r.Header.Get("Content-Length") == "" || len(r.TransferEncoding) != 0 {
 		f.t.Errorf("upload without a Content-Length (length %d, encoding %v)", r.ContentLength, r.TransferEncoding)
@@ -237,8 +250,11 @@ func TestTranscribeRetries(t *testing.T) {
 		{[]int{503}, 1, false},
 		{[]int{502}, 1, false},
 		{[]int{504}, 1, false},
-		{[]int{400}, 1, false},
-		{[]int{422}, 1, false},
+		// 400 and 422 can be an option the server doesn't know: sent once
+		// more without vad_filter (TestTranscribeVADRefused).
+		{[]int{400}, 2, true},
+		{[]int{422}, 2, true},
+		{[]int{400, 400}, 2, false},
 		{[]int{500}, 1, false},
 	}
 	for _, c := range cases {
@@ -480,5 +496,36 @@ func TestTranscribeProxyEmpty403(t *testing.T) {
 	}
 	if err := w.Ready(context.Background()); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Errorf("GET /asr through it: %v", err)
+	}
+}
+
+// A server that refuses vad_filter gets the request again without it, and
+// never again until restart; the log says so once. One that refuses the
+// request either way is an error, and vad_filter stays.
+func TestTranscribeVADRefused(t *testing.T) {
+	fw := &fakeWhisper{t: t, refuseVAD: true}
+	w := testWhisper(t, fw)
+	var log []string
+	w.Logf = func(f string, a ...any) { log = append(log, fmt.Sprintf(f, a...)) }
+	for i := range 3 {
+		if _, err := w.Transcribe(context.Background(), windowFile(t, []byte("mka")), "en"); err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+	want := []string{asrQueryFor("en", true), asrQueryFor("en", false), asrQueryFor("en", false), asrQueryFor("en", false)}
+	if fmt.Sprint(fw.queries) != fmt.Sprint(want) {
+		t.Errorf("queries %v\nwant %v", fw.queries, want)
+	}
+	if len(log) != 1 || !strings.Contains(log[0], "refused vad_filter") {
+		t.Errorf("log %q", log)
+	}
+
+	both := &fakeWhisper{t: t, status: []int{422, 422}}
+	w = testWhisper(t, both)
+	if _, err := w.Transcribe(context.Background(), windowFile(t, []byte("mka")), ""); err == nil || w.noVAD.Load() {
+		t.Errorf("refused both ways: %v, noVAD %v", err, w.noVAD.Load())
+	}
+	if _, err := w.Transcribe(context.Background(), windowFile(t, []byte("mka")), ""); err != nil || !strings.Contains(both.queries[2], "vad_filter=true") {
+		t.Errorf("next call: %v, query %q", err, both.queries[2])
 	}
 }

@@ -59,6 +59,32 @@ var notDialogue = []string{"comment", "comentario", "commento", "kommentar", "de
 // dialogue: enabled, and no commentary or audio description.
 func (t Track) Dialogue() bool { return t.Audio && t.Enabled && t.isDialogue() }
 
+// UntaggedDialogue lists the dialogue tracks (Dialogue) whose language
+// names none (und, empty, zxx, mul or mis), the default one first, then in
+// file order. Commentary and audio description are never among them.
+func UntaggedDialogue(tracks []Track) []Track {
+	var out []Track
+	for _, t := range tracks {
+		if t.Dialogue() && BaseLanguage(t.Language) == "" {
+			out = append(out, t)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Default && !out[j].Default })
+	return out
+}
+
+// TaggedDialogueLanguage says whether a dialogue track tagged with lang's
+// base language is in tracks.
+func TaggedDialogueLanguage(tracks []Track, lang string) bool {
+	want := BaseLanguage(lang)
+	for _, t := range tracks {
+		if want != "" && t.Dialogue() && BaseLanguage(t.Language) == want {
+			return true
+		}
+	}
+	return false
+}
+
 // isDialogue reports whether a track carries the film's own dialogue.
 func (t Track) isDialogue() bool {
 	if t.Commentary || t.Described {
