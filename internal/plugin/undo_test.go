@@ -119,11 +119,14 @@ func TestUndoNotFlagged(t *testing.T) {
 		t.Errorf("upgrade after undo: %+v, %v", c, err)
 	}
 	// The same subtitle saved over the put-back row: the row it replaced
-	// (502) has no sync record.
-	same := files[0].Subtitles[1]
+	// is 502 itself, with no sync record.
+	files = undoFiles(t, strings.Replace(undone, `"state":"present"`, `"state":"replaced"`, 1))
+	same := files[0].Subtitles[0]
 	same.ID, same.State = 504, "present"
-	files[0].Subtitles[0].State = "replaced"
 	files[0].Subtitles = append([]SubRow{same}, files[0].Subtitles...)
+	if h := undoneSync(files[0], files[0].Subtitles[1]); h != heatHeld {
+		t.Fatalf("fixture: 502 is not the put-back row (%q)", h)
+	}
 	if c, err := pickForEvent(files, undoJob(), set, nil); err != nil || c.SubtitleID != 504 || c.Held != "" {
 		t.Errorf("same subtitle after undo: %+v, %v", c, err)
 	}
