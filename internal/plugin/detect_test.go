@@ -186,8 +186,9 @@ func TestDetectRunKeepRetry(t *testing.T) {
 	if _, ok := again.result(k); ok {
 		t.Error("a check that named nothing is still known after detectRetry")
 	}
-	// A language found is kept however old.
-	again.known[k.String()] = detection{Lang: "en", Confidence: 0.9, At: 1}
+	// A language found is kept past detectRetry (until detectMaxAge, when
+	// the file is saved or loaded).
+	again.known[k.String()] = detection{Lang: "en", Confidence: 0.9, At: time.Now().Add(-detectRetry - time.Hour).Unix()}
 	if r, ok := again.result(k); !ok || r.Lang != "en" {
 		t.Errorf("found language: %+v %v", r, ok)
 	}

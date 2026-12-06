@@ -376,6 +376,10 @@ func (a *app) runJob(ctx context.Context, j Job) (retry []Job) {
 			a.logf("%s: %s: %v", j, c, err)
 			continue
 		}
+		if c.Held != "" && !heldThere(a.folders, loc.Folder, c.Held) {
+			a.logf("%s: %s: %v", j, c, errUndone)
+			continue
+		}
 		if err := a.check(ctx, c, loc); err != nil {
 			a.logf("%s: %s: %v", j, c, err)
 			if stoppedByLimit(ctx, err) {
@@ -512,6 +516,7 @@ func Main() {
 	// only makes the collector work harder if something grows.
 	debug.SetMemoryLimit(256 << 20)
 	cleanWindowFiles(dataDir) // windows a stop left behind
+	cleanTempFiles(dataDir)   // and half-written files
 	if err := newMadeCache(dataDir).prune(); err != nil {
 		fmt.Println("cleaning the data folder:", err)
 	}

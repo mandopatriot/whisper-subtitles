@@ -52,6 +52,9 @@ type SubRow struct {
 	// Made says a machine wrote the file, such as "transcribed" for one
 	// written from the audio by a plugin subtitle site; nil for a person's.
 	Made *string `json:"made"`
+	// SiteKey names the subtitle on its site. A Sync fix and HolyArrs's undo
+	// of it both copy it, so it tells a put-back row from a new download.
+	SiteKey *string `json:"site_key"`
 }
 
 // FileView is one video file of a title with its subtitles (subtitles.FileView).

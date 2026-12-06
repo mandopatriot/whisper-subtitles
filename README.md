@@ -73,8 +73,9 @@ Add a subtitle site of kind **Plugin** with the address
   a person's subtitle turns up later. The plugin never writes into your
   Library.
 - **Restarts.** Each finished piece and each finished subtitle is kept in the
-  plugin's data folder (subtitles for 7 days, at most 200), so a restart of
-  the plugin or of HolyArrs picks up where it stopped.
+  plugin's data folder (subtitles for 7 days, at most 200 and 100 MB
+  together), so a restart of the plugin or of HolyArrs picks up where it
+  stopped.
 
 ## Sync
 
@@ -155,8 +156,8 @@ The break goes among those by the gap rules alone, so they may carry the
 wrong shift; with 5 or more, a second line names the stretch to check by
 eye.
 
-Waiting syncs are kept in the plugin's data folder, so a restart picks them
-up again; one cut off by the restart runs again from its start. A sync
+Waiting syncs are kept in the plugin's data folder (language checks too,
+for at most 180 days), so a restart picks them up again; one cut off by the restart runs again from its start. A sync
 stopped by the time limit or by the Whisper server not answering in time is
 tried again by itself, after 30 minutes and then after 2 hours, and then
 given up. A subtitle that was checked and left alone is not tried again.
@@ -190,6 +191,13 @@ server sends them.
   version 1.2.0 on. Subtitles a person synced, or synced before 1.2.0, are
   never checked again. One found right (under the minimum shift) is left
   as it is.
+- A subtitle put back with HolyArrs's undo of a Sync fix is never synced
+  again on the plugin's own, not by an event, a retry, a re-check or
+  **Check these titles**: the log says a person undid its sync. Use
+  HolyArrs's Sync fix to sync it by hand. It is told apart by the held copy
+  an undo deletes, so a new download, an upgrade, or the same subtitle saved
+  again is checked as usual. Fixes from before HolyArrs 1.3.27 can't be
+  undone and aren't affected.
 - Shows scoring at or above 96, and movies at or above 86, are trusted and
   skipped (both can be changed).
 - Subtitles in another language than the sound are skipped.
