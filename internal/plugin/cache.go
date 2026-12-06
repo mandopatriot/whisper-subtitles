@@ -19,6 +19,7 @@ import (
 const (
 	madeKeep     = 7 * 24 * time.Hour // a finished subtitle, for a second ask
 	madeMax      = 200                // finished subtitles kept at most
+	madeMaxBytes = 100 << 20          // and their .srt files at most this together
 	workKeep     = 2 * 24 * time.Hour // the chunks of an unfinished make
 	madeDirName  = "made"
 	workDirName  = "work"
@@ -45,6 +46,23 @@ func writeFileAtomic(dir, name string, b []byte) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), filepath.Join(dir, name))
+}
+
+// cleanTempFiles removes the temporary files of writeFileAtomic that a stop
+// left behind, everywhere the plugin writes them: the data folder itself
+// (state, language checks), made and each work folder. It runs at start,
+// when nothing is being written.
+func cleanTempFiles(dataDir string) {
+	dirs := []string{dataDir, filepath.Join(dataDir, madeDirName)}
+	works, _ := filepath.Glob(filepath.Join(dataDir, workDirName, "*"))
+	for _, dir := range append(dirs, works...) {
+		tmps, _ := filepath.Glob(filepath.Join(dir, ".tmp-*"))
+		for _, t := range tmps {
+			if fi, err := os.Lstat(t); err == nil && fi.Mode().IsRegular() {
+				os.Remove(t)
+			}
+		}
+	}
 }
 
 // madeID names a make in the cache: the video's id and the offer's key,
@@ -173,8 +191,9 @@ func (c *madeCache) putChunk(id string, i int, ch chunkFile) error {
 	return writeFileAtomic(c.workDir(id), fmt.Sprintf(chunkPattern, i), b)
 }
 
-// prune drops finished subtitles older than madeKeep or past the newest
-// madeMax, and work folders unused for workKeep.
+// prune drops finished subtitles older than madeKeep, past the newest
+// madeMax or past madeMaxBytes together (newest kept first), and work
+// folders unused for workKeep.
 func (c *madeCache) prune() error {
 	var errs []error
 	ents, err := os.ReadDir(c.madeDir())
@@ -205,10 +224,17 @@ func (c *madeCache) prune() error {
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].at.After(all[j].at) })
 	keep := map[string]bool{}
+	var total int64
+	full := false // once the cap is reached, every older one goes too
 	for i, m := range all {
-		if i < madeMax && c.now().Sub(m.at) <= madeKeep {
-			keep[m.id] = true
-			continue
+		if i < madeMax && !full && c.now().Sub(m.at) <= madeKeep {
+			fi, err := os.Stat(filepath.Join(c.madeDir(), m.id+".srt"))
+			if err == nil && total+fi.Size() <= madeMaxBytes {
+				total += fi.Size()
+				keep[m.id] = true
+				continue
+			}
+			full = err == nil
 		}
 		errs = append(errs, rmQuiet(filepath.Join(c.madeDir(), m.id+".json")), rmQuiet(filepath.Join(c.madeDir(), m.id+".srt")))
 	}

@@ -512,6 +512,7 @@ func Main() {
 	// only makes the collector work harder if something grows.
 	debug.SetMemoryLimit(256 << 20)
 	cleanWindowFiles(dataDir) // windows a stop left behind
+	cleanTempFiles(dataDir)   // and half-written files
 	if err := newMadeCache(dataDir).prune(); err != nil {
 		fmt.Println("cleaning the data folder:", err)
 	}

@@ -44,7 +44,10 @@ const (
 	detectMaxTracks = 4  // untagged tracks checked in one file
 	detectMaxQueued = 64 // checks waiting; more are asked again later
 	detectMaxKept   = 2000
-	detectFile      = "detections.json"
+	// detectMaxAge drops a check this old even under detectMaxKept: its
+	// file has most likely been replaced or removed since.
+	detectMaxAge = 180 * 24 * time.Hour
+	detectFile   = "detections.json"
 )
 
 // detectASR is the Whisper call a check makes.
@@ -101,6 +104,11 @@ func newLangDetector(dataDir string, asr detectASR, q *asrQueue, open func(strin
 			d.known = map[string]detection{}
 		}
 	}
+	d.mu.Lock()
+	if d.dropOldLocked() > 0 {
+		d.saveLocked()
+	}
+	d.mu.Unlock()
 	return d
 }
 
@@ -278,9 +286,23 @@ func (d *langDetector) window(ctx context.Context, name string, v video, t media
 	return lang, conf, err
 }
 
-// saveLocked writes the known checks, the newest detectMaxKept; d.mu must
-// be held.
+// dropOldLocked forgets checks older than detectMaxAge and says how many it
+// dropped; d.mu must be held.
+func (d *langDetector) dropOldLocked() int {
+	n := 0
+	for id, r := range d.known {
+		if d.now().Sub(time.Unix(r.At, 0)) > detectMaxAge {
+			delete(d.known, id)
+			n++
+		}
+	}
+	return n
+}
+
+// saveLocked writes the known checks younger than detectMaxAge, the newest
+// detectMaxKept; d.mu must be held.
 func (d *langDetector) saveLocked() {
+	d.dropOldLocked()
 	if len(d.known) > detectMaxKept {
 		ids := make([]string, 0, len(d.known))
 		for id := range d.known {
