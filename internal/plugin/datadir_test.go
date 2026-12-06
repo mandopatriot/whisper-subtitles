@@ -101,8 +101,9 @@ func TestDetectMaxAge(t *testing.T) {
 // Temporary files a stop left are removed at start wherever the plugin
 // writes; other files stay.
 func TestCleanTempFiles(t *testing.T) {
-	// A data folder path with pattern characters is read as it is.
-	dir := filepath.Join(t.TempDir(), "data[1]*")
+	// A data folder path with pattern characters is read as it is: as a
+	// pattern, data[1] would only match data1. No "*", which Windows refuses.
+	dir := filepath.Join(t.TempDir(), "data[1]")
 	work := filepath.Join(dir, workDirName, "abc")
 	made := filepath.Join(dir, madeDirName)
 	for _, d := range []string{work, made} {
