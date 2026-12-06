@@ -15,7 +15,7 @@
     "Sync is precise with word timings from Faster-Whisper engines. INTEL-WHISPER gives phrases unless INTEL_WORD_TIMESTAMPS=true: then it fixes 1 second or more.",
     "Subtitles written from phrase timings can be up to half a second off."
   ],
-  "whats_new": "Untagged audio tracks are offered once Whisper hears their language. Written subtitles split lines at sentence and clause ends. A server that refuses the silence-skipping option is sent requests without it.",
+  "whats_new": "A subtitle put back with HolyArrs's undo of a Sync fix is never synced again on its own. Finished subtitles kept for a second ask are capped at 100 MB, and language checks are forgotten after 180 days.",
   "licence": "AGPL-3.0",
   "category": "Subtitles",
   "repo": "https://github.com/mandopatriot/whisper-subtitles",

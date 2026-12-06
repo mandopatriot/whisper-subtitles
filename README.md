@@ -194,8 +194,10 @@ server sends them.
 - A subtitle put back with HolyArrs's undo of a Sync fix is never synced
   again on the plugin's own, not by an event, a retry, a re-check or
   **Check these titles**: the log says a person undid its sync. Use
-  HolyArrs's Sync fix to sync it by hand. A new download or upgrade at the
-  same name is checked as usual.
+  HolyArrs's Sync fix to sync it by hand. It is told apart by the held copy
+  an undo deletes, so a new download, an upgrade, or the same subtitle saved
+  again is checked as usual. Fixes from before HolyArrs 1.3.27 can't be
+  undone and aren't affected.
 - Shows scoring at or above 96, and movies at or above 86, are trusted and
   skipped (both can be changed).
 - Subtitles in another language than the sound are skipped.

@@ -53,13 +53,21 @@ func writeFileAtomic(dir, name string, b []byte) error {
 // (state, language checks), made and each work folder. It runs at start,
 // when nothing is being written.
 func cleanTempFiles(dataDir string) {
+	// Directory entries, not filepath.Glob: the data folder's own path may
+	// hold pattern characters.
 	dirs := []string{dataDir, filepath.Join(dataDir, madeDirName)}
-	works, _ := filepath.Glob(filepath.Join(dataDir, workDirName, "*"))
-	for _, dir := range append(dirs, works...) {
-		tmps, _ := filepath.Glob(filepath.Join(dir, ".tmp-*"))
-		for _, t := range tmps {
-			if fi, err := os.Lstat(t); err == nil && fi.Mode().IsRegular() {
-				os.Remove(t)
+	workRoot := filepath.Join(dataDir, workDirName)
+	works, _ := os.ReadDir(workRoot)
+	for _, w := range works {
+		if w.IsDir() {
+			dirs = append(dirs, filepath.Join(workRoot, w.Name()))
+		}
+	}
+	for _, dir := range dirs {
+		ents, _ := os.ReadDir(dir)
+		for _, e := range ents {
+			if strings.HasPrefix(e.Name(), ".tmp-") && e.Type().IsRegular() {
+				os.Remove(filepath.Join(dir, e.Name()))
 			}
 		}
 	}
