@@ -241,9 +241,9 @@ Only the owner can open it, and it is read only. It shows:
   break. Five or more are flagged as worth checking by eye.
 - **Recent transcriptions:** the newest 50, with how many lines each got
   and how long it took, or why it failed.
-- **The data folder:** its size, and how much each part takes. A part
-  with over 5,000 files shows as "at least", since the page stops counting
-  there.
+- **The data folder:** its size, and how much each part takes. A part, or
+  the whole folder, with over 5,000 files and folders shows as "at least",
+  since the page stops counting there.
 
 It names files only: no folder, server address or token, and messages
 pass through a filter that takes those out first. The page loads its data

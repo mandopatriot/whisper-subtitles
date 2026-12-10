@@ -458,6 +458,19 @@ func TestRunJobRecordsSyncs(t *testing.T) {
 	if syncs, _ := a.status.recent(); len(syncs) != 3 || syncs[0].Outcome != "failed" || !strings.Contains(syncs[0].Note, "stopped at the time limit of 3h0m0s") {
 		t.Errorf("a time-limit cut-off: %+v", syncs[0])
 	}
+	// A sync that finished just as the limit passed stays synced.
+	a.check = func(ctx context.Context, c Candidate, loc Located) error {
+		<-ctx.Done()
+		o := outcomeOf(ctx)
+		o.Fix, o.Synced = SyncFix{OffsetMS: 900}, true
+		return nil
+	}
+	tctx2, tcancel2 := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer tcancel2()
+	a.runJob(tctx2, j)
+	if syncs, _ := a.status.recent(); len(syncs) != 4 || syncs[0].Outcome != "synced" || syncs[0].OffsetMs != 900 {
+		t.Errorf("a sync done at the limit: %+v", syncs[0])
+	}
 }
 
 // The subtitle site records each make it writes.

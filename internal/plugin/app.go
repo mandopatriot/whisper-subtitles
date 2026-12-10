@@ -408,7 +408,7 @@ func (a *app) runJob(ctx context.Context, j Job) (retry []Job) {
 		// recorded; one stopped by the time limit is, as failed.
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			e := syncEntryFor(c, out, err, time.Now())
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				e.Outcome, e.Note = "failed", fmt.Sprintf("stopped at the time limit of %s; tried again later unless it was the last try", a.jobTimeout)
 			}
 			e.Note = scrubPaths(e.Note, c.SubRel, c.VideoRel)
