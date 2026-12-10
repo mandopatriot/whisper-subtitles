@@ -15,7 +15,7 @@
     "Subtitles written from phrase timings can be up to half a second off.",
     "Open its status page from the plugin's card on the Plugins page: the Whisper server, the queue, recent syncs and transcriptions, and the data folder's size."
   ],
-  "whats_new": "A subtitle put back with HolyArrs's undo of a Sync fix is never synced again on its own. Finished subtitles kept for a second ask are capped at 100 MB, and language checks are forgotten after 180 days.",
+  "whats_new": "A status page shows the Whisper server, the queue, recent syncs with their shifts and breaks, recent transcriptions and the data folder's size. It asks once for Can add pages and tools. The plugin also states its memory, CPU, process and open-file caps, within HolyArrs's defaults.",
   "licence": "AGPL-3.0",
   "category": "Subtitles",
   "repo": "https://github.com/mandopatriot/whisper-subtitles",
