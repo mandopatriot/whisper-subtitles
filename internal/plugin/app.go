@@ -517,8 +517,9 @@ func Main() {
 	if dataDir == "" {
 		fail(errors.New("HOLYARRS_PLUGIN_DATA is empty"))
 	}
-	// The sandbox allows 512 MiB; reading is bounded well below this, which
-	// only makes the collector work harder if something grows.
+	// The manifest asks for a 384 MiB cap (512 MiB is HolyArrs's default);
+	// reading is bounded well below this, and the target only makes the
+	// collector work harder if something grows.
 	debug.SetMemoryLimit(memoryTargetMiB << 20)
 	cleanWindowFiles(dataDir) // windows a stop left behind
 	cleanTempFiles(dataDir)   // and half-written files
