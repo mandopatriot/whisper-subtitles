@@ -1,0 +1,21 @@
+# Labels for pull requests by the files they change (actions/labeler).
+documentation:
+  - changed-files:
+      - any-glob-to-any-file: ['**/*.md', 'LICENSE']
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file: ['.github/**']
+
+tests:
+  - changed-files:
+      - any-glob-to-any-file: ['**/*_test.go', '**/testdata/**']
+
+# The plugin itself: its Go code other than tests, and what the catalog
+# builds and reads in the root.
+plugin:
+  - any:
+      - changed-files:
+          - all-globs-to-any-file: ['internal/**', '!**/*_test.go', '!**/testdata/**']
+      - changed-files:
+          - any-glob-to-any-file: ['main.go', 'go.mod', 'go.sum', 'holyarrs-plugin.json', 'icon.svg']

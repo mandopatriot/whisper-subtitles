@@ -1,0 +1,53 @@
+name: Bug report
+description: Something in Whisper Subtitles doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Before posting logs, take out anything private: server addresses, tokens and full paths to your Library.
+        To report a security problem, use private vulnerability reporting instead (see SECURITY.md).
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Whisper Subtitles version
+      description: Shown on the Plugins page, such as 1.4.0.
+    validations:
+      required: true
+  - type: input
+    id: holyarrs-version
+    attributes:
+      label: HolyArrs version
+      description: Shown under Settings, such as 1.3.32.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part
+      options:
+        - Lining up saved subtitles (sync)
+        - Writing subtitles from the audio
+        - Status page
+        - Settings or install
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: whisper
+    attributes:
+      label: Whisper server
+      description: The server and engine, such as Whisper Pro ASR 1.5.1 with INTEL-WHISPER, and whether it returns word timings.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Plugin log
+      description: The lines from the HolyArrs log that start with "plugin whisper-subtitles", with private details taken out.
+      render: text
