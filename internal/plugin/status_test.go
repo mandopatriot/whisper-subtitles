@@ -104,7 +104,7 @@ func TestSyncEntryFor(t *testing.T) {
 		t.Errorf("failed: %+v", e)
 	}
 	// A check that found nothing to change and returned nil is left alone.
-	if e := syncEntryFor(c, &syncOutcome{}, nil, at); e.Outcome != "left alone" {
+	if e := syncEntryFor(c, &syncOutcome{}, nil, at); e.Outcome != "left alone" || e.Note != "nothing to change" {
 		t.Errorf("nothing to change: %+v", e)
 	}
 }
@@ -292,9 +292,19 @@ func TestASRState(t *testing.T) {
 	}
 	release()
 	waitFor(t, "the queue to empty", func() bool { s := q.state(); return !s.Uploading && s.Waiting[prioSync] == 0 })
+	before := time.Now()
 	q.timedOut()
-	if s := q.state(); s.State != "busy" || s.Until.Sub(s.Since) != time.Minute {
+	if s := q.state(); s.State != "busy" || s.Since.Before(before) || s.Until.Sub(s.Since) < time.Minute-time.Second {
 		t.Errorf("busy: %+v", s)
+	}
+	first := q.state().Since
+	q.timedOut() // the pause doubles; it began at the first timeout
+	if s := q.state(); s.Since != first || s.Until.Sub(s.Since) < 2*time.Minute-time.Second {
+		t.Errorf("busy again: %+v (began %v)", s, first)
+	}
+	q.answered() // an answer ends the pause count, never the start time shown
+	if s := q.state(); s.State == "busy" && s.Since.After(s.Until) {
+		t.Errorf("busy after an answer: since %v after until %v", s.Since, s.Until)
 	}
 	q.logf = t.Logf
 	q.wentDown(errASRDown)
@@ -319,7 +329,8 @@ func TestDataUsage(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, detectFile), make([]byte, 50), 0o600)
 	os.WriteFile(filepath.Join(dir, stateFile), make([]byte, 7), 0o600)
 	os.WriteFile(filepath.Join(dir, "other"), make([]byte, 2), 0o600)
-	total, parts := dataUsage(dir)
+	all, parts := dataUsage(dir)
+	total := all.Bytes
 	want := map[string]int64{"Finished subtitles": 1024, "Unfinished subtitles": 300, "Language checks": 50, "Waiting syncs and settings": 7, "This page's history": 0}
 	if len(parts) != len(want) {
 		t.Fatalf("parts %+v", parts)
@@ -329,11 +340,35 @@ func TestDataUsage(t *testing.T) {
 			t.Errorf("%s: %d bytes, want %d", p.Name, p.Bytes, want[p.Name])
 		}
 	}
-	if total != 1024+300+50+7+2 {
-		t.Errorf("total %d", total)
+	if total != 1024+300+50+7+2 || all.Approx {
+		t.Errorf("total %+v", all)
 	}
-	if total, parts := dataUsage(filepath.Join(dir, "missing")); total != 0 || len(parts) != len(want) {
-		t.Errorf("missing folder: %d %+v", total, parts)
+	for _, p := range parts {
+		if p.Approx {
+			t.Errorf("%s marked approximate", p.Name)
+		}
+	}
+	if all, parts := dataUsage(filepath.Join(dir, "missing")); all.Bytes != 0 || len(parts) != len(want) {
+		t.Errorf("missing folder: %+v %+v", all, parts)
+	}
+	// Each walk has its own budget: a part past it is marked approximate,
+	// and the parts after it are still counted in full.
+	w := filepath.Join(dir, workDirName, "w2")
+	os.MkdirAll(w, 0o700)
+	for i := range dataMaxEntries + 10 {
+		os.WriteFile(filepath.Join(w, fmt.Sprintf("c%05d", i)), []byte("x"), 0o600)
+	}
+	all, parts = dataUsage(dir)
+	for _, p := range parts {
+		switch {
+		case p.Name == "Unfinished subtitles" && (!p.Approx || p.Bytes < 300):
+			t.Errorf("big part: %+v", p)
+		case p.Name != "Unfinished subtitles" && (p.Approx || want[p.Name] != p.Bytes):
+			t.Errorf("%s after the big part: %+v", p.Name, p)
+		}
+	}
+	if !all.Approx || all.Bytes == 0 {
+		t.Errorf("total of a big folder: %+v", all)
 	}
 }
 
@@ -399,15 +434,29 @@ func TestRunJobRecordsSyncs(t *testing.T) {
 	if s := syncs[0]; s.Outcome != "left alone" || s.Note != "can't read Arrival (2016).en.srt: EOF" {
 		t.Errorf("left-alone entry %+v", s)
 	}
-	// A check cut off by the plugin stopping isn't recorded.
+	// A check cut off by the plugin stopping isn't recorded: it stays queued.
 	ctx, cancel := context.WithCancel(context.Background())
-	mu.Lock()
-	result = context.Canceled
-	mu.Unlock()
-	cancel()
+	called := false
+	a.check = func(context.Context, Candidate, Located) error {
+		called = true
+		cancel()
+		return context.Canceled
+	}
 	a.runJob(ctx, j)
-	if syncs, _ := a.status.recent(); len(syncs) != 2 {
-		t.Errorf("a stopped check was recorded: %+v", syncs[0])
+	if syncs, _ := a.status.recent(); !called || len(syncs) != 2 {
+		t.Errorf("a stopped check was recorded (called %t): %+v", called, syncs[0])
+	}
+	// One stopped by the time limit is, as failed.
+	a.check = func(ctx context.Context, c Candidate, loc Located) error {
+		<-ctx.Done() // the limit passes while the check runs
+		return fmt.Errorf("a window: %w", ctx.Err())
+	}
+	a.jobTimeout = 3 * time.Hour
+	tctx, tcancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer tcancel()
+	a.runJob(tctx, j)
+	if syncs, _ := a.status.recent(); len(syncs) != 3 || syncs[0].Outcome != "failed" || !strings.Contains(syncs[0].Note, "stopped at the time limit of 3h0m0s") {
+		t.Errorf("a time-limit cut-off: %+v", syncs[0])
 	}
 }
 
@@ -429,5 +478,36 @@ func TestSiteRecordsMakes(t *testing.T) {
 	}
 	if n, running := r.srv.queued(); n != 0 || running != nil {
 		t.Errorf("queue after the make: %d, %+v", n, running)
+	}
+}
+
+// A page answer HolyArrs failed to take is sent again; one it refused (4xx)
+// is not.
+func TestPageAnswerRetry(t *testing.T) {
+	var posts atomic.Int32
+	fail := atomic.Int32{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		if code := fail.Load(); code != 0 && posts.Load() == 1 {
+			http.Error(w, `{"error":"try again"}`, int(code))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	ha, _ := newHolyArrs(srv.URL, "tok")
+	log := &syncBuf{}
+	p := newPageServer(ha, nil, func(f string, a ...any) { fmt.Fprintf(log, f+"\n", a...) })
+	p.answerWait = time.Millisecond
+	fail.Store(http.StatusServiceUnavailable)
+	p.answer(context.Background(), "j1", pageFile{Status: 404})
+	if n := posts.Load(); n != 2 || log.String() != "" {
+		t.Errorf("after a 503: %d posts; log %q", n, log)
+	}
+	posts.Store(0)
+	fail.Store(http.StatusNotFound)
+	p.answer(context.Background(), "j2", pageFile{Status: 404})
+	if n := posts.Load(); n != 1 || !strings.Contains(log.String(), "answering a status page ask") {
+		t.Errorf("after a 404: %d posts; log %q", n, log)
 	}
 }

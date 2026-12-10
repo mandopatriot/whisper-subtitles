@@ -404,8 +404,13 @@ func (a *app) runJob(ctx context.Context, j Job) (retry []Job) {
 		}
 		out := &syncOutcome{}
 		err = a.check(withOutcome(ctx, out), c, loc)
-		if ctx.Err() == nil || err == nil {
+		// A check cut off by the plugin stopping stays queued and isn't
+		// recorded; one stopped by the time limit is, as failed.
+		if !errors.Is(ctx.Err(), context.Canceled) {
 			e := syncEntryFor(c, out, err, time.Now())
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				e.Outcome, e.Note = "failed", fmt.Sprintf("stopped at the time limit of %s; tried again later unless it was the last try", a.jobTimeout)
+			}
 			e.Note = scrubPaths(e.Note, c.SubRel, c.VideoRel)
 			a.status.addSync(e)
 		}

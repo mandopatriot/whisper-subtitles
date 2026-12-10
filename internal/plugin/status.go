@@ -161,7 +161,7 @@ func syncEntryFor(c Candidate, o *syncOutcome, err error, at time.Time) syncEntr
 	case err == nil && o.CheckOnly:
 		e.Outcome = "would sync"
 	case err == nil:
-		e.Outcome = "left alone"
+		e.Outcome, e.Note = "left alone", "nothing to change"
 	case errors.Is(err, errRule):
 		e.Outcome, e.Note = "left alone", strings.TrimPrefix(err.Error(), errRule.Error()+": ")
 	default:
@@ -239,34 +239,41 @@ func scrubPaths(s string, rels ...string) string {
 	return s
 }
 
-// dataPart is one part of the data folder on the status page.
+// dataPart is one part of the data folder on the status page. Approx is
+// true when it had more than dataMaxEntries entries and Bytes counts only
+// those.
 type dataPart struct {
-	Name  string `json:"name"`
-	Bytes int64  `json:"bytes"`
+	Name   string `json:"name"`
+	Bytes  int64  `json:"bytes"`
+	Approx bool   `json:"approx,omitempty"`
 }
 
-// dataUsage sizes the data folder by part, reading at most maxEntries
-// entries so a full folder can't slow the page.
-func dataUsage(dataDir string) (total int64, parts []dataPart) {
-	const maxEntries = 5000
-	n := 0
-	size := func(p string) int64 {
-		var b int64
+// dataMaxEntries bounds each walk, so a full folder can't slow the page.
+// The plugin keeps far fewer: at most 400 files of finished subtitles and a
+// few work folders.
+const dataMaxEntries = 5000
+
+// dataUsage sizes the data folder by part, and in all.
+func dataUsage(dataDir string) (total dataPart, parts []dataPart) {
+	size := func(name, p string) dataPart {
+		part := dataPart{Name: name}
+		n := 0
 		_ = filepath.WalkDir(p, func(_ string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return nil
 			}
-			if n++; n > maxEntries {
+			if n++; n > dataMaxEntries {
+				part.Approx = true
 				return fs.SkipAll
 			}
 			if d.Type().IsRegular() {
 				if fi, err := d.Info(); err == nil {
-					b += fi.Size()
+					part.Bytes += fi.Size()
 				}
 			}
 			return nil
 		})
-		return b
+		return part
 	}
 	named := []struct{ name, p string }{
 		{"Finished subtitles", filepath.Join(dataDir, madeDirName)},
@@ -276,8 +283,7 @@ func dataUsage(dataDir string) (total int64, parts []dataPart) {
 		{"This page's history", filepath.Join(dataDir, statusFile)},
 	}
 	for _, x := range named {
-		parts = append(parts, dataPart{x.name, size(x.p)})
+		parts = append(parts, size(x.name, x.p))
 	}
-	total = size(dataDir)
-	return total, parts
+	return size("In all", dataDir), parts
 }

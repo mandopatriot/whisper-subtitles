@@ -121,7 +121,8 @@
   // little before.
   var every = 15000, stopAfter = 9.5 * 60 * 1000, timer = 0;
   var m = /^#o=(\d+)$/.exec(location.hash), opened = m ? Number(m[1]) : Date.now();
-  if (!m) location.hash = 'o=' + opened;
+  // replace, not a new history entry: Back leaves the page as usual.
+  if (!m) location.replace('#o=' + opened);
   var $ = function (id) { return document.getElementById(id); };
 
   function el(tag, cls, text) {
@@ -179,7 +180,7 @@
     var doing = { writing: 'Writing a subtitle', syncing: 'Syncing a subtitle', checking: 'Checking a language' };
     var bits = [];
     if (s.state === 'unset') bits.push('Set the Whisper server address in this plugin’s settings.');
-    if (s.state === 'away' && s.since) bits.push('Not reachable for ' + span(d.now - s.since) + '. Uploads wait and the plugin checks again every 30 s.');
+    if (s.state === 'away' && s.since) bits.push('Unreachable for ' + span(d.now - s.since) + '. Uploads wait for it, checking every 30 s while one is waiting.');
     if (s.state === 'busy' && s.until) bits.push('It didn’t answer in time. Uploads pause for ' + span(s.until - d.now) + ' more.');
     if (s.state === 'up') bits.push(s.doing ? doing[s.doing] + ' now.' : 'Idle.');
     det.textContent = bits.join(' ');
@@ -252,13 +253,13 @@
 
   function renderData(d) {
     var data = d.data || { total: 0, parts: [] };
-    $('data-total').textContent = bytes(data.total || 0);
+    $('data-total').textContent = (data.total_approx ? 'At least ' : '') + bytes(data.total || 0);
     var box = $('data-parts'); clear(box);
     var top = Math.max.apply(null, (data.parts || []).map(function (p) { return p.bytes; }).concat([1]));
     (data.parts || []).forEach(function (p) {
       var b = el('div', 'bar');
       b.appendChild(el('span', '', p.name));
-      b.appendChild(el('span', '', bytes(p.bytes)));
+      b.appendChild(el('span', '', (p.approx ? 'at least ' : '') + bytes(p.bytes)));
       var t = el('div', 'track'), i = el('i');
       i.style.width = Math.round(100 * p.bytes / top) + '%';
       t.appendChild(i); b.appendChild(t); box.appendChild(b);
@@ -275,6 +276,7 @@
   function reload() {
     timer = 0;
     if (Date.now() - opened > stopAfter) { $('ended').hidden = false; return; }
+    if (document.visibilityState === 'hidden') return; // visibilitychange starts it again
     location.reload();
   }
   function schedule() {

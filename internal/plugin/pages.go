@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 )
@@ -46,10 +47,11 @@ type pageServer struct {
 	logf   func(string, ...any)
 
 	authWait, firstBackoff, maxBackoff time.Duration
+	answerWait                         time.Duration // between answer tries
 }
 
 func newPageServer(ha *HolyArrs, status func() any, logf func(string, ...any)) *pageServer {
-	return &pageServer{ha: ha, status: status, logf: logf, authWait: time.Minute, firstBackoff: time.Second, maxBackoff: 30 * time.Second}
+	return &pageServer{ha: ha, status: status, logf: logf, authWait: time.Minute, firstBackoff: time.Second, maxBackoff: 30 * time.Second, answerWait: 300 * time.Millisecond}
 }
 
 // file answers one ask for path.
@@ -59,7 +61,11 @@ func (p *pageServer) file(path string) pageFile {
 	}
 	// json.Marshal escapes <, > and &, so the data can't end the script.
 	b, err := json.Marshal(p.status())
-	if err != nil || len(b) > statusPageMax {
+	if err == nil && len(b) > statusPageMax {
+		err = fmt.Errorf("the status is %d bytes, over %d", len(b), statusPageMax)
+	}
+	if err != nil {
+		p.logf("status page: %v", err)
 		return pageFile{Status: http.StatusInternalServerError}
 	}
 	data := append(append([]byte("<script>window.whisperStatus = "), b...), ";</script>"...)
@@ -117,8 +123,24 @@ func (p *pageServer) run(ctx context.Context) {
 		if j.Op == "file" && json.Unmarshal(j.Payload, &ask) == nil {
 			ans = p.file(ask.Path)
 		}
-		if err := p.ha.answerHookJob(ctx, pagesHookPath, j.ID, ans, ""); err != nil && ctx.Err() == nil {
-			p.logf("answering a status page ask: %v", err)
+		p.answer(ctx, j.ID, ans)
+	}
+}
+
+// answer sends one file, trying again on a network or server error: HolyArrs
+// waits 10 seconds for it. A 4xx (the ask is gone, or refused) is only
+// logged.
+func (p *pageServer) answer(ctx context.Context, jobID string, f pageFile) {
+	for try := 1; ; try++ {
+		err := p.ha.answerHookJob(ctx, pagesHookPath, jobID, f, "")
+		if err == nil || ctx.Err() != nil {
+			return
 		}
+		var ae *APIError
+		if try >= answerTries || errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 {
+			p.logf("answering a status page ask: %v", err)
+			return
+		}
+		sleepCtx(ctx, p.answerWait)
 	}
 }

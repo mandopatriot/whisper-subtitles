@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// statusData is what status.js hands the status page. It names files only,
-// never a folder, an address or a token.
+// statusData is the status pageServer.file writes into status.html. It
+// names files only, never a folder, an address or a token.
 type statusData struct {
 	Now      int64        `json:"now"`
 	Build    string       `json:"build"`
@@ -51,8 +51,9 @@ type statusRun struct {
 }
 
 type statusDisk struct {
-	Total int64      `json:"total"`
-	Parts []dataPart `json:"parts"`
+	Total       int64      `json:"total"`
+	TotalApprox bool       `json:"total_approx,omitempty"`
+	Parts       []dataPart `json:"parts"`
 }
 
 // doingWords names what holds the upload slot, for the page.
@@ -101,6 +102,8 @@ func (a *app) statusData() any {
 		d.Queue.ChecksWaiting = a.detect.waiting()
 	}
 	d.Syncs, d.Makes = a.status.recent()
-	d.Data.Total, d.Data.Parts = dataUsage(a.dataDir)
+	var total dataPart
+	total, d.Data.Parts = dataUsage(a.dataDir)
+	d.Data.Total, d.Data.TotalApprox = total.Bytes, total.Approx
 	return d
 }

@@ -43,6 +43,7 @@ type asrQueue struct {
 
 	until      time.Time
 	pause      time.Duration
+	busySince  time.Time // when the current pause began
 	first, max time.Duration
 
 	// While the server can't be reached (errASRDown), no upload is sent:
@@ -321,6 +322,7 @@ func (q *asrQueue) timedOut() time.Duration {
 	defer q.mu.Unlock()
 	if q.pause == 0 {
 		q.pause = q.first
+		q.busySince = time.Now()
 	} else {
 		q.pause = min(q.pause*2, q.max)
 	}
@@ -361,7 +363,7 @@ func (q *asrQueue) state() asrState {
 	case q.down:
 		s.State, s.Since = "away", q.downSince
 	case q.until.After(now):
-		s.State, s.Since, s.Until = "busy", q.until.Add(-q.pause), q.until
+		s.State, s.Since, s.Until = "busy", q.busySince, q.until
 	}
 	return s
 }
