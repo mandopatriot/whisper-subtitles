@@ -33,6 +33,11 @@ import (
 // sure. It is filled in by the audio steps; tests replace it.
 type checkFunc func(ctx context.Context, c Candidate, loc Located) error
 
+// memoryTargetMiB is the Go runtime's memory target, below the cap the
+// manifest asks for (resources.memory_mib), so garbage is collected well
+// before the cap.
+const memoryTargetMiB = 256
+
 // app holds the running plugin.
 type app struct {
 	dataDir string
@@ -512,9 +517,10 @@ func Main() {
 	if dataDir == "" {
 		fail(errors.New("HOLYARRS_PLUGIN_DATA is empty"))
 	}
-	// The sandbox allows 512 MiB; reading is bounded well below this, which
-	// only makes the collector work harder if something grows.
-	debug.SetMemoryLimit(256 << 20)
+	// The manifest asks for a 384 MiB cap (512 MiB is HolyArrs's default);
+	// reading is bounded well below this, and the target only makes the
+	// collector work harder if something grows.
+	debug.SetMemoryLimit(memoryTargetMiB << 20)
 	cleanWindowFiles(dataDir) // windows a stop left behind
 	cleanTempFiles(dataDir)   // and half-written files
 	if err := newMadeCache(dataDir).prune(); err != nil {
