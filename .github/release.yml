@@ -1,0 +1,20 @@
+# Groups GitHub's generated release notes by label. A pull request goes in
+# the first group whose label it has.
+changelog:
+  exclude:
+    labels: [duplicate, invalid, wontfix]
+  categories:
+    - title: New features
+      labels: [enhancement]
+    - title: Bug fixes
+      labels: [bug]
+    - title: Plugin changes
+      labels: [plugin]
+    - title: Documentation
+      labels: [documentation]
+    - title: Tests
+      labels: [tests]
+    - title: CI and repository
+      labels: [ci]
+    - title: Other changes
+      labels: ['*']

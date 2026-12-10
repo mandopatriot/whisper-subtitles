@@ -1,0 +1,25 @@
+name: label pull requests
+
+# pull_request_target runs this file as it is on main, with a token that may
+# label pull requests from forks. It never checks out or runs the pull
+# request's code: the labeler only reads its list of changed files.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          # Take off a path label once no changed file matches it any more,
+          # so release notes group the pull request by what it really
+          # changes. Labels not in labeler.yml (bug, enhancement) are kept.
+          sync-labels: true

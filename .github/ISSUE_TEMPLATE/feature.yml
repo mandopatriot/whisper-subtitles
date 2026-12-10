@@ -1,0 +1,20 @@
+name: Feature request
+description: An idea for Whisper Subtitles.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you'd like to do
+      description: The problem or the situation, in your own words.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work
+      description: What the plugin would do, and where you'd see it.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Anything you tried instead
