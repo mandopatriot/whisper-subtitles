@@ -45,5 +45,6 @@
     {"key": "check_only", "label": "Check only", "type": "toggle", "default": "false", "help": "Sync logs what it would change and changes nothing. Writing subtitles is not affected."},
     {"key": "recheck_synced", "label": "Check subtitles this plugin synced again", "type": "toggle", "default": "false", "help": "Switching it on checks each subtitle this plugin synced once more; Check these titles includes them. Ones a person synced, or synced before 1.2.0, are not."}
   ],
+  "resources": {"memory_mib": 384, "cpus": 1, "processes": 64, "open_files": 256},
   "min_app_version": "1.3.23"
 }

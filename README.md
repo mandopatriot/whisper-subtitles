@@ -244,6 +244,35 @@ job off on its own.
 MKV and WebM files are read today; other containers get no offer and are
 skipped by sync with a log line.
 
+## Recommended limits
+
+The manifest asks HolyArrs for these caps, all within its defaults, so
+installing or updating never asks you to approve them. You can change them
+for the plugin on the Plugins page; yours always win.
+
+| Limit | Set to | HolyArrs's default | Measured peak |
+| --- | --- | --- | --- |
+| Memory | 384 MiB | 512 MiB | 20.4 MiB |
+| CPUs | 1 | 1 | 0.39 of a core |
+| Processes | 64 | 256 | 11 threads |
+| Open files | 256 | 1024 | 10 |
+
+Measured on HolyArrs 1.3.32 with plugin 1.3.1, sampling the plugin's
+process twice a second: a sync with two breaks and a transcription of a
+45-minute episode (a 470 MB file with AAC 5.1 audio), against Whisper Pro
+ASR's INTEL-WHISPER engine. Sync is the busy part for the processor: it
+reads and matches; for a transcription the work is on the Whisper server.
+
+The headroom covers larger files and more at once: the plugin holds at
+most one 16 MiB answer from Whisper and one 16 MiB piece of the video at a
+time, a finished subtitle is at most 8 MB, and up to 4 syncs read files at
+once (**Jobs at once**). The plugin keeps its own memory target at
+256 MiB, below the cap, so it collects garbage well before reaching it.
+Processes counts threads, which Go adds while files are read.
+
+The caps need cgroups v2 that HolyArrs may write to; in Docker's default
+setup they are not applied, and the log says so at start.
+
 ## Code
 
 Besides the README, licence and security policy, the root keeps only what

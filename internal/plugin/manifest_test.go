@@ -161,3 +161,34 @@ func TestManifest(t *testing.T) {
 		t.Error("how_it_works or long_description doesn't explain the subtitle site and its 90-second pieces")
 	}
 }
+
+// The caps the manifest asks for stay within HolyArrs's defaults (512 MiB,
+// 1 CPU, 256 processes, 1024 open files), so they never need the owner's
+// approval, inside the catalog's bounds, and above the plugin's own memory
+// target.
+func TestManifestResources(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(repoRoot, "holyarrs-plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Resources map[string]int `json:"resources"`
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"memory_mib": 384, "cpus": 1, "processes": 64, "open_files": 256}
+	if !reflect.DeepEqual(m.Resources, want) {
+		t.Errorf("resources = %v, want %v (and update the README's table)", m.Resources, want)
+	}
+	defaults := map[string]int{"memory_mib": 512, "cpus": 1, "processes": 256, "open_files": 1024}
+	bounds := map[string][2]int{"memory_mib": {64, 65536}, "cpus": {1, 64}, "processes": {16, 4096}, "open_files": {64, 65536}}
+	for k, v := range m.Resources {
+		if v > defaults[k] || v < bounds[k][0] || v > bounds[k][1] {
+			t.Errorf("resources.%s = %d: above the default %d or outside %v", k, v, defaults[k], bounds[k])
+		}
+	}
+	if m.Resources["memory_mib"] <= memoryTargetMiB {
+		t.Errorf("memory cap %d MiB is not above the runtime target %d MiB", m.Resources["memory_mib"], memoryTargetMiB)
+	}
+}
