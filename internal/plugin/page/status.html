@@ -48,11 +48,13 @@
   .now { margin-top: 10px; font-size: 13px; overflow-wrap: anywhere; }
   ul.list { list-style: none; margin: 0; padding: 0; }
   ul.list li { padding: 12px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
+  ul.list li > .pill { align-self: start; }
   ul.list li:first-child { border-top: 0; padding-top: 2px; }
-  .name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .name { font-weight: 550; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
   .meta { grid-column: 1 / -1; font-size: 13px; color: var(--text-muted); display: flex; flex-wrap: wrap; gap: 2px 12px; }
   .meta .num { color: var(--text); font-variant-numeric: tabular-nums; }
   .note { grid-column: 1 / -1; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+  .note.wait { color: var(--wait); }
   .empty { color: var(--text-muted); font-size: 14px; margin: 0; }
   .bars { display: grid; gap: 8px; }
   .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; font-size: 13px; }
