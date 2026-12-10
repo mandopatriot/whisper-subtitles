@@ -63,6 +63,14 @@ type app struct {
 	site *siteServer
 	// detect checks untagged tracks' languages for the site; nil with it.
 	detect *langDetector
+
+	// queue is the one Whisper upload queue; status keeps what the status
+	// page shows of recent work, and pages serves that page.
+	queue  *asrQueue
+	status *statusLog
+	pages  *pageServer
+	// scrub takes secrets, addresses and folder paths out of a note.
+	scrub func(string) string
 }
 
 func newApp(dataDir string, set Settings, ha *HolyArrs, folders []Folder, out io.Writer) (*app, error) {
@@ -76,6 +84,14 @@ func newApp(dataDir string, set Settings, ha *HolyArrs, folders []Folder, out io
 	// One queue for every upload: sync and transcription never reach the
 	// server at once.
 	q := newASRQueue()
+	a.queue = q
+	var roots []string
+	for _, f := range folders {
+		roots = append(roots, f.Path)
+	}
+	a.scrub = newScrubber([]string{ha.Token}, []string{set.ASRURL, ha.Base}, append(roots, dataDir))
+	a.status = newStatusLog(dataDir, a.scrub, a.logf)
+	a.pages = newPageServer(ha, a.statusData, a.logf)
 	k := &checker{ha: ha, queue: q, dataDir: dataDir, checkOnly: set.CheckOnly, logf: a.logf, open: openVideo}
 	if set.ASRURL != "" {
 		w := newWhisper(set.ASRURL)
@@ -87,6 +103,7 @@ func newApp(dataDir string, set Settings, ha *HolyArrs, folders []Folder, out io
 			s := &searcher{set: set, folders: folders, tracks: newTrackCache(openVideo), wait: searchWait, logf: a.logf, detect: a.detect}
 			mk := &maker{dataDir: dataDir, folders: folders, open: openVideo, asr: w, queue: q, cache: newMadeCache(dataDir), logf: a.logf, detect: a.detect}
 			a.site = newSiteServer(ha, s, mk, a.logf, a.jobTimeout)
+			a.site.done = func(e makeEntry) { a.status.addMake(e) }
 		}
 	}
 	k.synced = a.recordSync
@@ -385,7 +402,14 @@ func (a *app) runJob(ctx context.Context, j Job) (retry []Job) {
 			a.logf("%s: %s: %v", j, c, errUndone)
 			continue
 		}
-		if err := a.check(ctx, c, loc); err != nil {
+		out := &syncOutcome{}
+		err = a.check(withOutcome(ctx, out), c, loc)
+		if ctx.Err() == nil || err == nil {
+			e := syncEntryFor(c, out, err, time.Now())
+			e.Note = scrubPaths(e.Note, c.SubRel, c.VideoRel)
+			a.status.addSync(e)
+		}
+		if err != nil {
 			a.logf("%s: %s: %v", j, c, err)
 			if stoppedByLimit(ctx, err) {
 				retry = append(retry, retryOf(j, c))
@@ -400,6 +424,10 @@ func (a *app) run(ctx context.Context, r io.Reader) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.queueCheckTitles()
+	var pagesDone sync.WaitGroup
+	pagesDone.Add(1)
+	go func() { defer pagesDone.Done(); a.pages.run(ctx) }()
+	defer func() { cancel(); pagesDone.Wait() }()
 	a.queueRechecks()
 	var wg sync.WaitGroup
 	workers := a.set.Jobs

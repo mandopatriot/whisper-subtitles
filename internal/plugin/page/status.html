@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Whisper Subtitles</title>
+<style>
+  /* HolyArrs's own colours (lib/core/tokens.css); the frame follows the
+     device's light or dark setting. */
+  :root {
+    --surface-1: #ffffff; --surface-2: #f2f2f4; --surface-3: #e9e9ec;
+    --text: #1d1d1f; --text-muted: #6e6e73; --line: rgb(0 0 0 / 8%);
+    --ok: #248a3d; --wait: #b25000; --fail: #d70015; --info: #0071e3;
+    --font: 'Geist Variable', 'Geist', -apple-system, BlinkMacSystemFont, 'SF Pro Text', ui-sans-serif, system-ui, 'Segoe UI', sans-serif;
+    --gutter: clamp(16px, 3vw, 40px);
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface-1: #161618; --surface-2: #1e1e21; --surface-3: #2a2a2e;
+      --text: #f5f5f7; --text-muted: #a1a1a6; --line: rgb(255 255 255 / 9%);
+      --ok: #30d158; --wait: #ffb340; --fail: #ff6961; --info: #409cff;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--surface-1); color: var(--text); font: 15px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px var(--gutter) 48px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin-bottom: 20px; }
+  h1 { font-size: 28px; line-height: 1.15; font-weight: 650; letter-spacing: -0.02em; margin: 0; }
+  h2 { font-size: 17px; font-weight: 600; margin: 0 0 12px; }
+  .muted { color: var(--text-muted); }
+  .small { font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .card { background: var(--surface-2); border-radius: 16px; padding: 18px 20px; min-width: 0; }
+  .wide { grid-column: 1 / -1; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--surface-3); white-space: nowrap; }
+  .pill::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .ok { color: var(--ok); } .wait { color: var(--wait); } .fail { color: var(--fail); } .info { color: var(--info); } .off { color: var(--text-muted); }
+  .state { font-size: 22px; font-weight: 650; margin: 2px 0 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .chip { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: var(--surface-3); color: var(--text-muted); }
+  .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .tile { background: var(--surface-1); border-radius: 12px; padding: 10px 12px; }
+  .tile b { display: block; font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .now { margin-top: 10px; font-size: 13px; overflow-wrap: anywhere; }
+  ul.list { list-style: none; margin: 0; padding: 0; }
+  ul.list li { padding: 12px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
+  ul.list li:first-child { border-top: 0; padding-top: 2px; }
+  .name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta { grid-column: 1 / -1; font-size: 13px; color: var(--text-muted); display: flex; flex-wrap: wrap; gap: 2px 12px; }
+  .meta .num { color: var(--text); font-variant-numeric: tabular-nums; }
+  .note { grid-column: 1 / -1; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+  .empty { color: var(--text-muted); font-size: 14px; margin: 0; }
+  .bars { display: grid; gap: 8px; }
+  .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; font-size: 13px; }
+  .bar span:last-child { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+  .track { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+  .track i { display: block; height: 100%; background: var(--info); border-radius: 3px; min-width: 2px; }
+  .banner { background: var(--surface-2); border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; font-size: 14px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 720px) {
+    main { padding-top: 16px; }
+    h1 { font-size: 24px; }
+    .grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .card { padding: 16px; border-radius: 14px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Whisper Subtitles</h1>
+    <span class="muted small" id="updated">Loading…</span>
+  </header>
+  <div class="banner" id="ended" hidden>This page stopped updating. Open it again from the Plugins page to see the latest.</div>
+  <div class="banner" id="unreached" hidden>The plugin isn't answering. It may be stopped or restarting; this page tries again shortly.</div>
+  <div class="grid" id="content" hidden>
+    <section class="card">
+      <h2>Whisper server</h2>
+      <div class="state" id="server-state"></div>
+      <div class="muted small" id="server-detail"></div>
+      <div class="chips" id="settings"></div>
+    </section>
+    <section class="card">
+      <h2>Queue</h2>
+      <div class="tiles">
+        <div class="tile"><b id="q-syncs">0</b><span class="muted small">Syncs waiting</span></div>
+        <div class="tile"><b id="q-syncing">0</b><span class="muted small">Syncing now</span></div>
+        <div class="tile"><b id="q-makes">0</b><span class="muted small">Subtitles to write</span></div>
+        <div class="tile"><b id="q-checks">0</b><span class="muted small">Language checks</span></div>
+      </div>
+      <div class="now" id="q-now"></div>
+    </section>
+    <section class="card wide">
+      <h2>Recent syncs</h2>
+      <ul class="list" id="syncs"></ul>
+    </section>
+    <section class="card wide">
+      <h2>Recent transcriptions</h2>
+      <ul class="list" id="makes"></ul>
+    </section>
+    <section class="card wide">
+      <h2>Data folder</h2>
+      <div class="row" style="margin-bottom:12px"><span class="state" id="data-total" style="margin:0"></span><span class="muted small">in all</span></div>
+      <div class="bars" id="data-parts"></div>
+    </section>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  // The page's address lasts 10 minutes; it stops asking a little before.
+  var opened = Date.now(), every = 15000, stopAfter = 9.5 * 60 * 1000, timer = 0, failures = 0;
+  var $ = function (id) { return document.getElementById(id); };
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+  function clear(e) { while (e.firstChild) e.removeChild(e.firstChild); }
+  function ago(unix, now) {
+    var s = Math.max(0, now - unix);
+    if (s < 45) return 'just now';
+    if (s < 3600) return Math.round(s / 60) + ' min ago';
+    if (s < 86400) return Math.round(s / 3600) + ' h ago';
+    return Math.round(s / 86400) + ' d ago';
+  }
+  function span(secs) {
+    secs = Math.max(0, Math.round(secs));
+    if (secs < 60) return secs + ' s';
+    if (secs < 3600) return Math.floor(secs / 60) + ' min ' + (secs % 60 ? (secs % 60) + ' s' : '');
+    return Math.floor(secs / 3600) + ' h ' + Math.round((secs % 3600) / 60) + ' min';
+  }
+  function when(unix) { try { return new Date(unix * 1000).toLocaleString(); } catch (e) { return ''; } }
+  function shift(ms) {
+    var s = (ms / 1000).toFixed(Math.abs(ms) < 10000 ? 2 : 1);
+    return (ms > 0 ? '+' : ms < 0 ? '−' : '') + s.replace('-', '') + ' s';
+  }
+  function fps(x) { return (Math.round(x * 1000) / 1000).toString(); }
+  function bytes(n) {
+    if (n < 1024) return n + ' B';
+    var u = ['KB', 'MB', 'GB'], i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+    return (n < 10 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+  }
+  function pill(text, cls) { return el('span', 'pill ' + cls, text); }
+  function meta(parts) {
+    var m = el('div', 'meta');
+    parts.forEach(function (p) {
+      if (p === null || p === undefined || p === '') return;
+      if (Array.isArray(p)) { var s = el('span'); s.appendChild(el('span', 'num', p[0])); s.appendChild(document.createTextNode(' ' + p[1])); m.appendChild(s); }
+      else m.appendChild(el('span', '', p));
+    });
+    return m;
+  }
+
+  var outcomeCls = { 'synced': 'ok', 'would sync': 'info', 'left alone': 'off', 'failed': 'fail', 'written': 'ok' };
+  var outcomeWord = { 'synced': 'Synced', 'would sync': 'Would sync', 'left alone': 'Left alone', 'failed': 'Failed', 'written': 'Written' };
+
+  function renderServer(d) {
+    var s = d.server || {}, st = $('server-state'), det = $('server-detail');
+    clear(st); det.textContent = '';
+    var words = { up: ['Up', 'ok'], busy: ['Busy', 'wait'], away: ['Away', 'fail'], unset: ['Not set', 'off'] };
+    var w = words[s.state] || ['Unknown', 'off'];
+    st.appendChild(pill(w[0], w[1]));
+    var doing = { writing: 'Writing a subtitle', syncing: 'Syncing a subtitle', checking: 'Checking a language' };
+    var bits = [];
+    if (s.state === 'unset') bits.push('Set the Whisper server address in this plugin’s settings.');
+    if (s.state === 'away' && s.since) bits.push('Not reachable for ' + span(d.now - s.since) + '. Uploads wait and the plugin checks again every 30 s.');
+    if (s.state === 'busy' && s.until) bits.push('It didn’t answer in time. Uploads pause for ' + span(s.until - d.now) + ' more.');
+    if (s.state === 'up') bits.push(s.doing ? doing[s.doing] + ' now.' : 'Idle.');
+    det.textContent = bits.join(' ');
+    var chips = $('settings'); clear(chips);
+    var set = d.settings || {};
+    chips.appendChild(el('span', 'chip', 'Line up saved subtitles: ' + (set.sync ? 'on' : 'off')));
+    chips.appendChild(el('span', 'chip', 'Write subtitles from the audio: ' + (set.transcribe ? 'on' : 'off')));
+    if (set.check_only) chips.appendChild(el('span', 'chip', 'Check only'));
+    if (set.recheck_synced) chips.appendChild(el('span', 'chip', 'Checking its syncs again'));
+    if (d.build) chips.appendChild(el('span', 'chip', 'Build ' + d.build.slice(0, 7)));
+  }
+
+  function renderQueue(d) {
+    var q = d.queue || {};
+    $('q-syncs').textContent = q.syncs_waiting || 0;
+    $('q-syncing').textContent = q.syncs_running || 0;
+    $('q-makes').textContent = (q.makes_waiting || 0) + (q.making ? 1 : 0);
+    $('q-checks').textContent = q.checks_waiting || 0;
+    var now = $('q-now'); clear(now);
+    if (q.making) {
+      now.appendChild(el('span', 'muted', 'Writing now: '));
+      now.appendChild(el('span', '', q.making.file + ' (' + q.making.language + ')'));
+    }
+    var up = q.uploads_waiting || {}, names = { writing: 'for a subtitle', syncing: 'for a sync', checking: 'for a language check' }, w = [];
+    Object.keys(up).forEach(function (k) { w.push(up[k] + ' ' + (names[k] || k)); });
+    if (w.length) {
+      if (now.firstChild) now.appendChild(el('br'));
+      now.appendChild(el('span', 'muted', 'Uploads waiting for the server: ' + w.join(', ')));
+    }
+  }
+
+  function renderSyncs(d) {
+    var ul = $('syncs'); clear(ul);
+    var xs = d.syncs || [];
+    if (!xs.length) { ul.appendChild(el('li', 'empty', 'No subtitle has been checked yet.')); return; }
+    xs.forEach(function (x) {
+      var li = el('li');
+      var name = el('div', 'name', x.file); name.title = x.file; li.appendChild(name);
+      li.appendChild(pill(outcomeWord[x.outcome] || x.outcome, outcomeCls[x.outcome] || 'off'));
+      var parts = [ago(x.at, d.now), 'Title ' + x.title_id, x.language];
+      if (x.outcome === 'synced' || x.outcome === 'would sync') {
+        parts.push([shift(x.offset_ms || 0), 'shift']);
+        if (x.from_fps && x.to_fps) parts.push([fps(x.from_fps) + ' → ' + fps(x.to_fps), 'fps']);
+        if (x.breaks) parts.push([x.breaks, x.breaks === 1 ? 'break' : 'breaks']);
+        if (x.breaks) parts.push([x.unconfirmed || 0, 'unconfirmed ' + ((x.unconfirmed || 0) === 1 ? 'line' : 'lines') + ' at a break']);
+      }
+      var m = meta(parts); m.title = when(x.at); li.appendChild(m);
+      if (x.breaks && x.unconfirmed >= 5) li.appendChild(el('div', 'note wait', 'Worth checking by eye: where the shift changes among those lines is a guess.'));
+      if (x.note) li.appendChild(el('div', 'note', x.note));
+      ul.appendChild(li);
+    });
+  }
+
+  function renderMakes(d) {
+    var ul = $('makes'); clear(ul);
+    var xs = d.makes || [];
+    if (!xs.length) { ul.appendChild(el('li', 'empty', 'No subtitle has been written from the audio yet.')); return; }
+    xs.forEach(function (x) {
+      var li = el('li');
+      var name = el('div', 'name', x.file); name.title = x.file; li.appendChild(name);
+      li.appendChild(pill(outcomeWord[x.outcome] || x.outcome, outcomeCls[x.outcome] || 'off'));
+      var parts = [ago(x.at, d.now), x.language];
+      if (x.cues) parts.push([x.cues, 'lines']);
+      parts.push('took ' + span(x.seconds || 0));
+      var m = meta(parts); m.title = when(x.at); li.appendChild(m);
+      if (x.note) li.appendChild(el('div', 'note', x.note));
+      ul.appendChild(li);
+    });
+  }
+
+  function renderData(d) {
+    var data = d.data || { total: 0, parts: [] };
+    $('data-total').textContent = bytes(data.total || 0);
+    var box = $('data-parts'); clear(box);
+    var top = Math.max.apply(null, (data.parts || []).map(function (p) { return p.bytes; }).concat([1]));
+    (data.parts || []).forEach(function (p) {
+      var b = el('div', 'bar');
+      b.appendChild(el('span', '', p.name));
+      b.appendChild(el('span', '', bytes(p.bytes)));
+      var t = el('div', 'track'), i = el('i');
+      i.style.width = Math.round(100 * p.bytes / top) + '%';
+      t.appendChild(i); b.appendChild(t); box.appendChild(b);
+    });
+  }
+
+  function render(d) {
+    if (!d || typeof d !== 'object') return;
+    $('content').hidden = false;
+    $('unreached').hidden = true;
+    renderServer(d); renderQueue(d); renderSyncs(d); renderMakes(d); renderData(d);
+    $('updated').textContent = 'Updated ' + new Date(d.now * 1000).toLocaleTimeString();
+  }
+
+  function load() {
+    timer = 0;
+    if (Date.now() - opened > stopAfter) { $('ended').hidden = false; return; }
+    var old = document.getElementById('status-data');
+    if (old) old.remove();
+    var s = document.createElement('script');
+    s.id = 'status-data';
+    s.src = 'status.js?t=' + Date.now();
+    s.onload = function () { failures = 0; render(window.whisperStatus); schedule(); };
+    s.onerror = function () { failures++; if (failures >= 2) $('unreached').hidden = false; schedule(); };
+    document.head.appendChild(s);
+  }
+  function schedule() {
+    if (timer || document.visibilityState === 'hidden') return;
+    timer = setTimeout(load, every);
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && !timer) load();
+  });
+  load();
+})();
+</script>
+</body>
+</html>

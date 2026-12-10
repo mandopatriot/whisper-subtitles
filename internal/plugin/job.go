@@ -154,14 +154,18 @@ func (k *checker) check(ctx context.Context, c Candidate, loc Located) error {
 	if err := k.unchanged(ctx, c, loc, sum); err != nil {
 		return err
 	}
+	out := outcomeOf(ctx)
+	out.Fix = fix
 	if k.checkOnly {
 		k.logf("%s: check only, would send %s: %s", c, fix, r)
+		out.CheckOnly = true
 		return nil
 	}
 	nr, err := k.ha.Sync(ctx, c.SubtitleID, fix)
 	if err != nil {
 		return fmt.Errorf("sync %s: %w", fix, err)
 	}
+	out.Synced = true
 	k.logf("%s: synced %s, now subtitle %d: %s", c, fix, nr.ID, r)
 	if k.synced != nil {
 		k.synced(SyncedRow{SubtitleID: nr.ID, TitleID: c.TitleID, FileID: c.FileID, Path: c.SubRel})

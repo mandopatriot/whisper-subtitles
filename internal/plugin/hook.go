@@ -42,7 +42,13 @@ type madeAnswer struct {
 // NextSubtitleJob waits for the next subtitle site job. HolyArrs answers
 // within 25 seconds; false means none came.
 func (h *HolyArrs) NextSubtitleJob(ctx context.Context) (hookJob, bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.Base+subtitleHookPath, nil)
+	return h.nextHookJob(ctx, subtitleHookPath, "subtitle site")
+}
+
+// nextHookJob waits for the next job of the hook at hookPath; what names
+// it in errors.
+func (h *HolyArrs) nextHookJob(ctx context.Context, hookPath, what string) (hookJob, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.Base+hookPath, nil)
 	if err != nil {
 		return hookJob{}, false, err
 	}
@@ -70,17 +76,22 @@ func (h *HolyArrs) NextSubtitleJob(ctx context.Context) (hookJob, bool, error) {
 		}
 		return hookJob{}, false, &APIError{Status: resp.StatusCode, Msg: clip(msg, 300)}
 	case len(b) > maxHookJobBytes:
-		return hookJob{}, false, fmt.Errorf("a subtitle site job over %d bytes", maxHookJobBytes)
+		return hookJob{}, false, fmt.Errorf("a %s job over %d bytes", what, maxHookJobBytes)
 	}
 	var j hookJob
 	if err := json.Unmarshal(b, &j); err != nil || j.ID == "" {
-		return hookJob{}, false, fmt.Errorf("a subtitle site job that can't be read: %q", clip(string(b), 200))
+		return hookJob{}, false, fmt.Errorf("a %s job that can't be read: %q", what, clip(string(b), 200))
 	}
 	return j, true, nil
 }
 
 // AnswerSubtitleJob sends data, or errMsg when it is set, for job id.
 func (h *HolyArrs) AnswerSubtitleJob(ctx context.Context, id string, data any, errMsg string) error {
+	return h.answerHookJob(ctx, subtitleHookPath, id, data, errMsg)
+}
+
+// answerHookJob answers job id of the hook at hookPath.
+func (h *HolyArrs) answerHookJob(ctx context.Context, hookPath, id string, data any, errMsg string) error {
 	body := map[string]any{"job": id}
 	if errMsg != "" {
 		body["error"] = clip(errMsg, maxAnswerError)
@@ -91,7 +102,7 @@ func (h *HolyArrs) AnswerSubtitleJob(ctx context.Context, id string, data any, e
 	if err != nil {
 		return err
 	}
-	return h.do(ctx, http.MethodPost, subtitleHookPath, bytes.NewReader(b), nil)
+	return h.do(ctx, http.MethodPost, hookPath, bytes.NewReader(b), nil)
 }
 
 func clip(s string, n int) string {
@@ -125,7 +136,11 @@ type siteServer struct {
 	answerWait   time.Duration // between answer tries
 	makeWait     time.Duration // HolyArrs's wait for a make
 
+	// done records each finished make for the status page; may be nil.
+	done func(makeEntry)
+
 	mu      sync.Mutex
+	running *makeTask // the make being written, nil when none
 	pending []*makeTask
 	byID    map[string]*makeTask // pending or running, by madeID
 	wake    chan struct{}
@@ -273,6 +288,10 @@ func (s *siteServer) worker(ctx context.Context) {
 			}
 			continue
 		}
+		s.mu.Lock()
+		s.running = t
+		s.mu.Unlock()
+		started := time.Now()
 		mctx, cancel := context.WithTimeout(ctx, s.jobTimeout)
 		mctx = withGiveUp(mctx, func() time.Time {
 			s.mu.Lock()
@@ -285,6 +304,7 @@ func (s *siteServer) worker(ctx context.Context) {
 		s.mu.Lock()
 		jobs := t.jobs
 		delete(s.byID, t.id)
+		s.running = nil
 		s.mu.Unlock()
 		if ctx.Err() != nil {
 			// Stopping: the finished chunks stay, and HolyArrs asks again
@@ -292,24 +312,41 @@ func (s *siteServer) worker(ctx context.Context) {
 			return
 		}
 		what := fmt.Sprintf("file %d, %s", t.req.FileID, t.req.Language)
+		e := makeEntry{At: time.Now().Unix(), File: t.req.Path, Language: t.req.Language, Seconds: int64(time.Since(started).Seconds())}
 		if err != nil {
 			msg := err.Error()
 			if timedOut {
 				msg = fmt.Sprintf("stopped at the time limit of %s", s.jobTimeout)
 			}
+			e.Outcome, e.Note = "failed", scrubPaths(msg, t.req.Path)
 			s.logf("%s: no subtitle written: %s", what, msg)
 			for _, j := range jobs {
 				s.answer(ctx, j, nil, msg)
 			}
 		} else {
+			e.Outcome, e.Cues = "written", bytes.Count(body, []byte(" --> "))
 			for _, j := range jobs {
 				s.answer(ctx, j, madeAnswer{Format: "srt", Body: body}, "")
 			}
+		}
+		if s.done != nil {
+			s.done(e)
 		}
 		if err := s.mk.cache.prune(); err != nil {
 			s.logf("cleaning the data folder: %v", err)
 		}
 	}
+}
+
+// queued says how many makes wait, and which one is being written.
+func (s *siteServer) queued() (waiting int, running *makeReq) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running != nil {
+		r := s.running.req
+		running = &r
+	}
+	return len(s.pending), running
 }
 
 // answer sends an answer without holding up the caller.

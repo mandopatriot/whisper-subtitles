@@ -664,6 +664,9 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 		}
 		breaks = append(breaks, SyncBreak{FromMS: from, OffsetMS: b.OffsetMs})
 		unconfirmed := unconfirmedBetween(lastA.first, firstB.first, saidA, saidB)
+		if o := outcomeOf(ctx); unconfirmed > o.Unconfirmed {
+			o.Unconfirmed = unconfirmed
+		}
 		k.logf("%s: break %d from %s: %+d ms to %+d ms (last line heard at %s, first at %s; %d lines between them unconfirmed)", who, s, srtStamp(from),
 			a.OffsetMs, b.OffsetMs, srtStamp(cues[lastA.first].StartMs), srtStamp(cues[firstB.first].StartMs), unconfirmed)
 		if unconfirmed >= breakUnconfirmedWarn {
