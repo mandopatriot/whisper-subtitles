@@ -10,16 +10,20 @@ import (
 	"time"
 )
 
-// The status page (pages.add). HolyArrs shows it in a sandboxed frame that
-// has no network of its own, and asks the plugin for each file through the
-// pages hook. status.html is fixed; status.js is the current status, built
-// for each ask, which the page loads again every 15 seconds while it shows.
+// The status page (pages.add). HolyArrs shows it in a sandboxed frame with
+// no network of its own and asks the plugin for each file through the pages
+// hook. HolyArrs serves plugin page files with Cross-Origin-Resource-Policy
+// same-origin, and the frame's origin is opaque, so a script, style or
+// picture the page loads from its own address is blocked: only the page
+// itself arrives. So the status is written into status.html each time it is
+// asked for, and the page reloads itself to refresh.
 const (
 	pagesHookPath = "/api/v1/plugin-hooks/pages"
 	statusPageID  = "status"
 	statusHTML    = "status.html"
-	statusJS      = "status.js"
 	statusPageMax = 1 << 20
+	// statusMark is where status.html takes the status.
+	statusMark = "<!--whisper-status-->"
 )
 
 //go:embed page/status.html
@@ -50,21 +54,16 @@ func newPageServer(ha *HolyArrs, status func() any, logf func(string, ...any)) *
 
 // file answers one ask for path.
 func (p *pageServer) file(path string) pageFile {
-	switch path {
-	case statusHTML:
-		return pageFile{Status: http.StatusOK, Type: "text/html", Body: statusPage}
-	case statusJS:
-		b, err := json.Marshal(p.status())
-		if err != nil || len(b) > statusPageMax {
-			return pageFile{Status: http.StatusInternalServerError}
-		}
-		var out bytes.Buffer
-		out.WriteString("window.whisperStatus = ")
-		out.Write(b) // json.Marshal escapes <, > and &, so this stays one statement
-		out.WriteString(";\n")
-		return pageFile{Status: http.StatusOK, Type: "text/javascript", Body: out.Bytes()}
+	if path != statusHTML {
+		return pageFile{Status: http.StatusNotFound}
 	}
-	return pageFile{Status: http.StatusNotFound}
+	// json.Marshal escapes <, > and &, so the data can't end the script.
+	b, err := json.Marshal(p.status())
+	if err != nil || len(b) > statusPageMax {
+		return pageFile{Status: http.StatusInternalServerError}
+	}
+	data := append(append([]byte("<script>window.whisperStatus = "), b...), ";</script>"...)
+	return pageFile{Status: http.StatusOK, Type: "text/html", Body: bytes.Replace(statusPage, []byte(statusMark), data, 1)}
 }
 
 // run declares the page and answers asks until ctx ends. Without pages.add

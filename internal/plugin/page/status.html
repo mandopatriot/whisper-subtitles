@@ -78,7 +78,6 @@
     <span class="muted small" id="updated">Loading…</span>
   </header>
   <div class="banner" id="ended" hidden>This page stopped updating. Open it again from the Plugins page to see the latest.</div>
-  <div class="banner" id="unreached" hidden>The plugin isn't answering. It may be stopped or restarting; this page tries again shortly.</div>
   <div class="grid" id="content" hidden>
     <section class="card">
       <h2>Whisper server</h2>
@@ -111,11 +110,18 @@
     </section>
   </div>
 </main>
+<!--whisper-status-->
 <script>
 (function () {
   'use strict';
-  // The page's address lasts 10 minutes; it stops asking a little before.
-  var opened = Date.now(), every = 15000, stopAfter = 9.5 * 60 * 1000, timer = 0, failures = 0;
+  // The plugin writes the status into this page each time it is asked for
+  // it (HolyArrs lets a plugin page load no other file), so the page
+  // refreshes by reloading itself. Its address lasts 10 minutes from when
+  // it was opened, kept in the address's #o= so reloads know; it stops a
+  // little before.
+  var every = 15000, stopAfter = 9.5 * 60 * 1000, timer = 0;
+  var m = /^#o=(\d+)$/.exec(location.hash), opened = m ? Number(m[1]) : Date.now();
+  if (!m) location.hash = 'o=' + opened;
   var $ = function (id) { return document.getElementById(id); };
 
   function el(tag, cls, text) {
@@ -262,31 +268,25 @@
   function render(d) {
     if (!d || typeof d !== 'object') return;
     $('content').hidden = false;
-    $('unreached').hidden = true;
     renderServer(d); renderQueue(d); renderSyncs(d); renderMakes(d); renderData(d);
     $('updated').textContent = 'Updated ' + new Date(d.now * 1000).toLocaleTimeString();
   }
 
-  function load() {
+  function reload() {
     timer = 0;
     if (Date.now() - opened > stopAfter) { $('ended').hidden = false; return; }
-    var old = document.getElementById('status-data');
-    if (old) old.remove();
-    var s = document.createElement('script');
-    s.id = 'status-data';
-    s.src = 'status.js?t=' + Date.now();
-    s.onload = function () { failures = 0; render(window.whisperStatus); schedule(); };
-    s.onerror = function () { failures++; if (failures >= 2) $('unreached').hidden = false; schedule(); };
-    document.head.appendChild(s);
+    location.reload();
   }
   function schedule() {
     if (timer || document.visibilityState === 'hidden') return;
-    timer = setTimeout(load, every);
+    timer = setTimeout(reload, every);
   }
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && !timer) load();
+    if (document.visibilityState === 'visible') schedule();
   });
-  load();
+  render(window.whisperStatus);
+  if (!window.whisperStatus) $('updated').textContent = 'No status came with the page.';
+  schedule();
 })();
 </script>
 </body>

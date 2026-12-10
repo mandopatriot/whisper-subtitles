@@ -109,18 +109,26 @@ func TestSyncEntryFor(t *testing.T) {
 	}
 }
 
-// statusJS reads status.js back into a statusData.
-func readStatusJS(t *testing.T, f pageFile) statusData {
+// readStatusPage reads the status written into status.html back into a
+// statusData.
+func readStatusPage(t *testing.T, f pageFile) statusData {
 	t.Helper()
-	if f.Status != http.StatusOK || f.Type != "text/javascript" {
-		t.Fatalf("status.js answered %d %s", f.Status, f.Type)
+	if f.Status != http.StatusOK || f.Type != "text/html" {
+		t.Fatalf("status.html answered %d %s", f.Status, f.Type)
 	}
 	s := string(f.Body)
-	if !strings.HasPrefix(s, "window.whisperStatus = ") || !strings.HasSuffix(s, ";\n") || strings.Count(s, "\n") != 1 {
-		t.Fatalf("status.js is not one statement: %q", clip(s, 200))
+	const open = "<script>window.whisperStatus = "
+	i := strings.Index(s, open)
+	if i < 0 || strings.Contains(s, statusMark) || strings.Count(s, open) != 1 {
+		t.Fatalf("status.html has no status in it, or the mark is left: %q", clip(s, 200))
+	}
+	rest := s[i+len(open):]
+	j := strings.Index(rest, ";</script>")
+	if j < 0 {
+		t.Fatal("the status script doesn't end")
 	}
 	var d statusData
-	if err := json.Unmarshal([]byte(strings.TrimSuffix(strings.TrimPrefix(s, "window.whisperStatus = "), ";\n")), &d); err != nil {
+	if err := json.Unmarshal([]byte(rest[:j]), &d); err != nil {
 		t.Fatal(err)
 	}
 	return d
@@ -130,24 +138,25 @@ func TestPageFiles(t *testing.T) {
 	p := newPageServer(nil, func() any {
 		return statusData{Now: 5, Syncs: []syncEntry{{File: "</script><b>x</b>", Note: "a & b"}}}
 	}, t.Logf)
-	if f := p.file(statusHTML); f.Status != 200 || f.Type != "text/html" || !bytes.Contains(f.Body, []byte("status.js?t=")) {
-		t.Errorf("status.html answered %d %s", f.Status, f.Type)
+	f := p.file(statusHTML)
+	if strings.Count(string(f.Body), "</script>") != strings.Count(string(statusPage), "</script>")+1 || bytes.Contains(f.Body, []byte("<b>")) {
+		t.Errorf("status.html holds raw markup from the data")
 	}
-	f := p.file(statusJS)
-	if bytes.Contains(f.Body, []byte("</script>")) || bytes.Contains(f.Body, []byte("<b>")) {
-		t.Errorf("status.js holds raw markup: %s", f.Body)
-	}
-	if d := readStatusJS(t, f); d.Now != 5 || d.Syncs[0].File != "</script><b>x</b>" || d.Syncs[0].Note != "a & b" {
+	if d := readStatusPage(t, f); d.Now != 5 || d.Syncs[0].File != "</script><b>x</b>" || d.Syncs[0].Note != "a & b" {
 		t.Errorf("read back %+v", d)
 	}
-	for _, bad := range []string{"", "status.html/", "../status.html", "/status.html", "x/status.js", "secret.json", "status.json"} {
+	if !bytes.Contains(statusPage, []byte(statusMark)) {
+		t.Error("status.html has no place for the status")
+	}
+	for _, bad := range []string{"", "status.js", "status.html/", "../status.html", "/status.html", "x/status.html", "secret.json", "status.json"} {
 		if f := p.file(bad); f.Status != http.StatusNotFound || len(f.Body) != 0 {
 			t.Errorf("%q answered %d", bad, f.Status)
 		}
 	}
-	// The page renders data with textContent only.
+	// The page renders data with textContent only, and loads no other file:
+	// HolyArrs's Cross-Origin-Resource-Policy blocks them in its frame.
 	page := string(statusPage)
-	for _, risky := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "fetch(", "XMLHttpRequest"} {
+	for _, risky := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "fetch(", "XMLHttpRequest", "src=", ".src", "href=", "url("} {
 		if strings.Contains(page, risky) {
 			t.Errorf("status.html uses %s", risky)
 		}
@@ -239,11 +248,11 @@ func TestPageServerHook(t *testing.T) {
 	go func() { defer close(done); p.run(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	if got := f.ask("j1", statusJS); readStatusJS(t, got).Now != 42 {
-		t.Errorf("status.js: %+v", got)
+	if got := f.ask("j1", statusHTML); readStatusPage(t, got).Now != 42 {
+		t.Errorf("status.html: %+v", got)
 	}
-	if got := f.ask("j2", statusHTML); got.Status != 200 || !bytes.Equal(got.Body, statusPage) {
-		t.Errorf("status.html answered %d", got.Status)
+	if got := f.ask("j2", "status.js"); got.Status != 404 {
+		t.Errorf("status.js answered %d", got.Status)
 	}
 	if got := f.ask("j3", "../../state.json"); got.Status != 404 {
 		t.Errorf("a path outside answered %d", got.Status)
