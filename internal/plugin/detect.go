@@ -140,6 +140,13 @@ func (d *langDetector) ask(k detectKey, full string, t media.Track) {
 	}
 }
 
+// waiting is how many checks wait or run.
+func (d *langDetector) waiting() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.pending)
+}
+
 // run checks queued tracks one at a time until ctx ends.
 func (d *langDetector) run(ctx context.Context) {
 	for {

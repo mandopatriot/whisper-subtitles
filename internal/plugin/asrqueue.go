@@ -43,6 +43,7 @@ type asrQueue struct {
 
 	until      time.Time
 	pause      time.Duration
+	busySince  time.Time // when the current pause began
 	first, max time.Duration
 
 	// While the server can't be reached (errASRDown), no upload is sent:
@@ -321,6 +322,7 @@ func (q *asrQueue) timedOut() time.Duration {
 	defer q.mu.Unlock()
 	if q.pause == 0 {
 		q.pause = q.first
+		q.busySince = time.Now()
 	} else {
 		q.pause = min(q.pause*2, q.max)
 	}
@@ -333,4 +335,35 @@ func (q *asrQueue) answered() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.pause = 0
+}
+
+// asrState is what the status page shows of the Whisper server.
+type asrState struct {
+	// State is "away" while uploads wait for the server to come back, "busy"
+	// while they wait out a pause after a timeout, else "up".
+	State string
+	Since time.Time // when away or busy started; zero for up
+	Until time.Time // when a busy pause ends
+	// Uploading is true while Holder sends to the server.
+	Uploading bool
+	Holder    asrPrio
+	Waiting   [nPrios]int
+}
+
+// state reads the queue without changing it.
+func (q *asrQueue) state() asrState {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	s := asrState{State: "up"}
+	for p := range q.waiting {
+		s.Waiting[p] = len(q.waiting[p])
+	}
+	s.Uploading, s.Holder = q.busy, q.holder
+	switch now := time.Now(); {
+	case q.down:
+		s.State, s.Since = "away", q.downSince
+	case q.until.After(now):
+		s.State, s.Since, s.Until = "busy", q.busySince, q.until
+	}
+	return s
 }

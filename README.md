@@ -224,6 +224,38 @@ pause would run past HolyArrs's hour. A sync stops and is tried again
 later, and so is one that lost windows to the connection and then had too
 few windows to decide: it is not counted as left alone.
 
+## Status page
+
+Open the plugin's card on the **Plugins** page to see its status page.
+Only the owner can open it, and it is read only. It shows:
+
+- **The Whisper server:** up, busy (it didn't answer an upload in time, and
+  uploads pause for a while) or away (it can't be reached, and the plugin
+  checks again every 30 seconds), and what it is doing now: writing a
+  subtitle, syncing one or checking a language. The address is not shown.
+- **The queue:** syncs waiting and running, subtitles waiting to be written
+  and the one being written, and language checks waiting.
+- **Recent syncs:** the newest 50, each with its outcome (synced, would sync
+  with **Check only** on, left alone and why, or failed), the shift, any
+  frame-rate change, the breaks, and the most lines unconfirmed at any one
+  break. Five or more are flagged as worth checking by eye.
+- **Recent transcriptions:** the newest 50, with how many lines each got
+  and how long it took, or why it failed.
+- **The data folder:** its size, and how much each part takes. A part, or
+  the whole folder, with over 5,000 files and folders shows as "at least",
+  since the page stops counting there.
+
+It names files only: no folder, server address or token, and messages
+pass through a filter that takes those out first. The page loads its data
+again every 15 seconds while it is open, for 10 minutes; after that,
+open it again. It follows your device's light or dark setting, since
+HolyArrs doesn't tell plugin pages its own.
+
+Version 1.4.0 added the page, so updating to it asks once for **Can add
+pages and tools** (`pages.add`). HolyArrs keeps the plugin stopped until
+you approve it on the Plugins page, so no syncing or writing happens in
+between.
+
 ## Setup
 
 1. Approve the Library folders that hold your movies and shows (read only).
@@ -237,6 +269,8 @@ few windows to decide: it is not counted as left alone.
 5. To check titles by hand, list their ids in **Check these titles** and save.
 6. After updating the plugin, turn on **Check subtitles this plugin synced
    again** to check what it synced before with the newer rules.
+7. Approve **Can add pages and tools** for the status page (asked once
+   when updating to 1.4.0).
 
 **Write subtitles from the audio** and **Line up saved subtitles** turn each
 job off on its own.
