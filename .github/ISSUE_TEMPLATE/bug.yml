@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for the report. Before posting logs, take out anything private: server addresses, tokens and full paths to your Library.
-        To report a security problem, use private vulnerability reporting instead (see SECURITY.md).
+        To report a security problem, use [private vulnerability reporting](https://github.com/mandopatriot/whisper-subtitles/security/advisories/new) instead, as SECURITY.md says.
   - type: input
     id: plugin-version
     attributes:
