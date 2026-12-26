@@ -284,6 +284,36 @@ func keepEnds(segs []fitSegment, anchors []anchor) []fitSegment {
 	return append(segs, end(ws[len(ws)-1], func(w int) bool { return w > h.LastWin }, h)...)
 }
 
+// leaveEarly leaves the last part as it is when it would only move its lines
+// later by less than fitPreRollMs, the limit for one shift: right subtitles
+// often show a line that much before it is said, and moved they may be late.
+// It gives nil when no part is left to move. Only the last part: in 768 checks
+// with wrong times made up, two fixes moved one like that, and both were better
+// off without. Six moved a first part like it, one of which was right to.
+func leaveEarly(segs []fitSegment) []fitSegment {
+	n := len(segs) - 1
+	if n < 1 || segs[n].OffsetMs <= 0 || segs[n].OffsetMs >= fitPreRollMs {
+		return segs
+	}
+	segs = slices.Clone(segs)
+	segs[n].OffsetMs = 0
+	if !slices.ContainsFunc(segs, func(g fitSegment) bool { return g.OffsetMs != 0 }) {
+		return nil
+	}
+	return segs
+}
+
+// realBreaks leaves out the breaks of a fix after which nothing changes, as
+// before a last part left as it is (leaveEarly) after one that is right.
+func realBreaks(fix SyncFix) []SyncBreak {
+	at := fix.OffsetMS
+	return slices.DeleteFunc(slices.Clone(fix.Breaks), func(b SyncBreak) bool {
+		same := b.OffsetMS == at
+		at = b.OffsetMS
+		return same
+	})
+}
+
 // beyond says whether window w lies further from part g than window o does.
 func beyond(w, o int, g fitSegment) bool {
 	if w < g.FirstWin {
@@ -327,6 +357,7 @@ func (k *checker) fixWithBreaks(ctx context.Context, who string, v video, t medi
 		if err = k.confirmParts(ctx, who, v, t, lang, subLang, durMs, wins, r); err == nil {
 			fix = SyncFix{OffsetMS: r.OffsetMs, FromFPS: r.FromFPS, ToFPS: r.ToFPS}
 			fix.Breaks, err = k.placeBreaks(ctx, who, v, t, lang, subLang, durMs, cues, wins, r)
+			fix.Breaks = realBreaks(fix)
 		}
 		return fix, err
 	}

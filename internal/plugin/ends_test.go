@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -224,6 +225,67 @@ func TestCheckSmallStepAtAnEnd(t *testing.T) {
 		if worse > 3 {
 			t.Errorf("%s: %v, sent %s, %d of %d lines now a second or more off\n%s", c.name, err, f, worse, len(cues), r.log)
 		}
+	}
+}
+
+// A last part a little early stays as it is, by the limit one shift for the
+// whole subtitle has. One that is earlier, or late, still moves.
+func TestCheckLastPartALittleEarly(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		parts []float64 // the shift of each part, the last third in two when there are three
+		want  []int64   // the shift each is given, nil when nothing is sent
+	}{
+		{"0.4 s early", []float64{-2000, 400}, []int64{-2000, 0}},
+		{"0.9 s early", []float64{-2000, 900}, []int64{-2000, 900}},
+		{"0.4 s late", []float64{2000, -400}, []int64{2000, -400}},
+		{"right before it", []float64{0, 400}, nil},
+		{"after a part that is right", []float64{-2000, 0, 400}, []int64{-2000, 0, 0}},
+		{"the first part", []float64{400, -2000}, []int64{400, -2000}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cues := film(43, filmMs)
+			cuts := []int{len(cues) / 3, len(cues) * 2 / 3}[:len(c.parts)-1]
+			for _, m := range cuts {
+				sceneGap(cues, m, 4000)
+			}
+			part := func(ms int64) (p int) {
+				for _, m := range cuts {
+					if ms >= cues[m].StartMs {
+						p++
+					}
+				}
+				return p
+			}
+			r := breakRig(t, cues, func(ms int64) (float64, bool) { return float64(ms) + c.parts[part(ms)], true }, true, 43)
+			err := r.run()
+			if c.want == nil {
+				if !errors.Is(err, errRule) {
+					t.Errorf("%v\n%s", err, r.log)
+				}
+				r.noSync(t)
+				return
+			}
+			if err != nil {
+				t.Fatalf("%v\n%s", err, r.log)
+			}
+			f, off := r.syncBody(t), 0
+			for _, q := range cues {
+				if abs64(fixedAt(f, q.StartMs)-q.StartMs-c.want[part(q.StartMs)]) > 100 {
+					off++
+				}
+			}
+			at := f.OffsetMS
+			for _, b := range f.Breaks {
+				if b.OffsetMS == at {
+					t.Errorf("a break that changes nothing: %s", f)
+				}
+				at = b.OffsetMS
+			}
+			if off > 2 {
+				t.Errorf("sent %s, %d lines not at %v\n%s", f, off, c.want, r.log)
+			}
+		})
 	}
 }
 

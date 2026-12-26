@@ -714,7 +714,7 @@ func fitSubtitle(cues []Cue, subLang string, wins []WindowText) FitResult {
 		// keeping, and one that reads the other way backs no shift for the rest.
 		alone := len(segs) == 1 && segs[0].OffsetMs > 0 && segs[0].OffsetMs < fitPreRollMs
 		if words && !alone {
-			segs = keepEnds(segs, none.anchors)
+			segs = leaveEarly(keepEnds(segs, none.anchors))
 		}
 		if len(segs) > 1 {
 			f := fitWithBreaks(r, segs, none.anchors, none.anchors, cands, words, minShift, cues, at)
