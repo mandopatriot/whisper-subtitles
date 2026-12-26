@@ -401,17 +401,23 @@ func (k *checker) fixWithBreaks(ctx context.Context, who string, v video, t medi
 
 // The lines after the last one heard at the last part's shift take it with
 // nothing to say it holds for them. In a real film the last 18% did, none of
-// them made out, and ended up two seconds early: they were right before.
+// them made out, and ended up two seconds early: they were right before. That
+// one film is all the upper limit rests on, so it's no finely measured number.
+// In a film of ordinary length 12% can come after the usual windows with
+// nothing wrong: that many are listened for, but don't stop a fix.
 const (
-	endUnheardShare = 0.10 // more of the lines than this are listened for once more
-	endMoreWindows  = 2    // with at most this many windows
+	endListenShare  = 0.10 // more of the lines than this are listened for once more
+	endUnheardShare = 0.15 // still unheard after it, more than this stop the fix
+	endMoreWindows  = 2    // the windows for it, at most
 )
 
 // confirmEnding listens once more for the lines after the last one heard at
 // the last part's shift, where most of them are said and no window reached.
 // When they are heard at another shift, or too many are still unheard after
 // it, nothing is sent. wins are the windows of r, more the ones confirmParts
-// heard. What it hears goes into ends, and what is there isn't asked again.
+// heard. What it hears goes into ends, and what is there isn't asked again. A
+// window that gets lost ends the check only when it could have stopped the fix
+// by what it didn't hear.
 func (k *checker) confirmEnding(ctx context.Context, who string, v video, t media.Track, lang, subLang string, durMs int64, cues []Cue, wins, more []WindowText, ends endWindows, r FitResult) error {
 	n := len(r.Segments) - 1
 	if n < 1 || r.staysPut(n) {
@@ -462,7 +468,7 @@ func (k *checker) confirmEnding(ctx context.Context, who string, v video, t medi
 	wins = slices.Concat(wins, more)
 	said := func(ms int64) int64 { return r.scale(ms) + int64(math.Round(g.raw)) }
 	share := func() float64 { return float64(len(cues)-1-last) / float64(len(cues)) }
-	for i := 1; i <= endMoreWindows && share() > endUnheardShare && len(ends) < endAsksMax; i++ {
+	for i := 1; i <= endMoreWindows && share() > endListenShare && len(ends) < endAsksMax; i++ {
 		st, ok := freshStart(cues, nil, wins, ends, said(cues[last+1].StartMs), v.Duration(), durMs, v.Duration(), said)
 		if !ok {
 			break
@@ -472,14 +478,20 @@ func (k *checker) confirmEnding(ctx context.Context, who string, v video, t medi
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if errors.Is(w.Err, errASRTimeout) {
-			return w.Err
+		var lost error
+		if n, first := lostWindows([]WindowText{w}); errors.Is(w.Err, errASRTimeout) {
+			lost = w.Err
+		} else if n > 0 {
+			lost = fmt.Errorf("%w: an extra window was lost (%v)", errCutOff, first)
+		} else if withoutWords(w, subLang, r.words) {
+			lost = fmt.Errorf("%w: the extra window at %s, at the end, came back without word timings; breaks are fixed only with word timings", errCutOff, srtStamp(st))
 		}
-		if n, first := lostWindows([]WindowText{w}); n > 0 {
-			return fmt.Errorf("%w: an extra window was lost (%v)", errCutOff, first)
+		if lost != nil && share() > endUnheardShare {
+			return lost
 		}
-		if withoutWords(w, subLang, r.words) {
-			return fmt.Errorf("%w: the extra window at %s, at the end, came back without word timings; breaks are fixed only with word timings", errCutOff, srtStamp(st))
+		if lost != nil { // so few don't stop the fix, so neither does this
+			k.logf("%s: extra window at %s: %v; going on without it", who, srtStamp(st), lost)
+			break
 		}
 		if w.Err != nil {
 			k.logf("%s: extra window at %s: %v", who, srtStamp(st), w.Err)
@@ -493,6 +505,9 @@ func (k *checker) confirmEnding(ctx context.Context, who string, v video, t medi
 	if share() > endUnheardShare {
 		return partError{fmt.Errorf("%w: the last %d lines (%.0f%%) come after the last line heard at the last part's shift, %+d ms, and nobody was heard saying them; they are not given a shift nobody heard",
 			errRule, len(cues)-1-last, 100*share(), g.OffsetMs), n}
+	}
+	if share() > endListenShare {
+		k.logf("%s: the last %d lines (%.0f%%) take the last part's shift, %+d ms, and no window heard them", who, len(cues)-1-last, 100*share(), g.OffsetMs)
 	}
 	return nil
 }

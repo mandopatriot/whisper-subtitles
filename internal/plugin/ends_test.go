@@ -202,6 +202,8 @@ func TestCheckUnheardEnding(t *testing.T) {
 		{"a song, heard 0.6 s off", 0.82, [2]int64{0, -2160}, func(ms int64) (float64, bool) { return float64(ms - 1560), true }, ""},
 		{"heard where they are", 0.82, [2]int64{0, -2160}, func(ms int64) (float64, bool) { return float64(ms), true }, "heard the last lines at"},
 		{"a few", 0.95, [2]int64{0, -2160}, nil, ""},
+		{"between the limits, unheard", 0.87, [2]int64{0, -2160}, nil, ""},
+		{"between the limits, heard where they are", 0.87, [2]int64{0, -2160}, func(ms int64) (float64, bool) { return float64(ms), true }, "heard the last lines at"},
 		{"the last part stays", 0.82, [2]int64{2160, 0}, nil, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -261,6 +263,9 @@ func TestCheckUnheardEnding(t *testing.T) {
 			}
 			if off > 2 || len(f.Breaks) != 1 {
 				t.Errorf("sent %s, %d lines off\n%s", f, off, r.log)
+			}
+			if between := c.from == 0.87; between != strings.Contains(r.log.String(), "and no window heard them") || between && len(late) == 0 {
+				t.Errorf("%d more windows\n%s", len(late), r.log)
 			}
 			if c.shifts[1] == 0 && len(late) > 0 {
 				t.Errorf("%d more windows for a part that stays\n%s", len(late), r.log)
@@ -504,5 +509,48 @@ func TestUnsureLinesNamed(t *testing.T) {
 	}
 	if e := syncEntryFor(c, out, errRule, time.Unix(1000, 0)); e.Note == out.Unsure {
 		t.Errorf("not sent: %+v", e)
+	}
+}
+
+// A window for the end that gets lost ends the check, to be tried again, only
+// when so many lines are unheard that they would stop the fix.
+func TestUnheardEndingWindowLost(t *testing.T) {
+	for _, c := range []struct {
+		from  float64 // where the unheard lines begin, of all
+		err   error
+		sends bool
+	}{{0.87, errASRTimeout, true}, {0.87, errASRLost, true}, {0.82, errASRTimeout, false}, {0.82, errASRLost, false}} {
+		cues := film(43, filmMs)
+		m, q := len(cues)*55/100, int(c.from*float64(len(cues)))
+		sceneGap(cues, m, 4000)
+		r := breakRig(t, cues, func(ms int64) (float64, bool) {
+			if ms < cues[m].StartMs {
+				return float64(ms), true
+			}
+			return float64(ms - 2160), ms < cues[q].StartMs
+		}, true, 43)
+		r.k.queue.first, r.k.queue.max = time.Millisecond, time.Millisecond
+		lost := 0
+		r.av.onCall = func(int) error {
+			if strings.Contains(r.log.String(), "listening once more") && lost == 0 {
+				lost++
+				return c.err
+			}
+			return nil
+		}
+		err := r.run()
+		if lost != 1 {
+			t.Fatalf("%v from %.2f: nothing was lost: %v\n%s", c.err, c.from, err, r.log)
+		}
+		if c.sends {
+			if err != nil || len(r.syncBody(t).Breaks) != 1 || !strings.Contains(r.log.String(), "going on without it") {
+				t.Errorf("%v from %.2f: %v\n%s", c.err, c.from, err, r.log)
+			}
+			continue
+		}
+		if !errors.Is(err, c.err) && !errors.Is(err, errCutOff) || errors.Is(err, errRule) {
+			t.Errorf("%v from %.2f: %v\n%s", c.err, c.from, err, r.log)
+		}
+		r.noSync(t)
 	}
 }

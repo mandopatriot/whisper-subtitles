@@ -732,7 +732,7 @@ func TestCheckBreakProbeRefusals(t *testing.T) {
 	// Probes in another language add nothing: after the middle and the
 	// widest stretch the windows left unheard, the stretch left is the same
 	// one, so the check stops there rather than send the same audio again.
-	// The end windows, in French too, count for nothing.
+	// The end windows and the ones after them, in French too, count for nothing.
 	r = breakRig(t, cues, two, true, 61)
 	starts := map[int64]bool{}
 	for _, st := range media.WindowStarts(filmMs) {
@@ -749,14 +749,14 @@ func TestCheckBreakProbeRefusals(t *testing.T) {
 	if err := r.run(); !errors.Is(err, errRule) || !strings.Contains(err.Error(), "no new place to listen") {
 		t.Errorf("probes in French: %v\n%s", err, r.log)
 	}
-	if n := len(starts); r.av.calls != n+endMaxWindows+2 {
-		t.Errorf("probes in French: %d uploads, want %d", r.av.calls, n+endMaxWindows+2)
+	if n := len(starts); r.av.calls != n+endMaxWindows+endMoreWindows+2 {
+		t.Errorf("probes in French: %d uploads, want %d", r.av.calls, n+endMaxWindows+endMoreWindows+2)
 	}
 	r.noSync(t)
 
 	// A lost end window or probe is a cut-off check, tried again later.
 	n := len(media.WindowStarts(filmMs))
-	for _, lose := range []int{n + 1, n + endMaxWindows + 1} {
+	for _, lose := range []int{n + 1, n + endMaxWindows + endMoreWindows + 1} {
 		r = breakRig(t, cues, two, true, 61)
 		r.av.onCall = func(k int) error {
 			if k == lose {
@@ -781,7 +781,7 @@ func TestCheckBreakProbeRefusals(t *testing.T) {
 	if err := r.run(); !errors.Is(err, errRule) || !strings.Contains(err.Error(), "no new place to listen") {
 		t.Errorf("refused probes: %v\n%s", err, r.log)
 	}
-	if log := r.log.String(); !strings.Contains(log, "not heard: whisper: answered 413") || strings.Contains(log, "heard 0 lines") || r.av.calls != n+endMaxWindows+2 {
+	if log := r.log.String(); !strings.Contains(log, "not heard: whisper: answered 413") || strings.Contains(log, "heard 0 lines") || r.av.calls != n+endMaxWindows+endMoreWindows+2 {
 		t.Errorf("refused probes: %d uploads, log %s", r.av.calls, log)
 	}
 	r.noSync(t)
