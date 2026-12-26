@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"whisper-subtitles/internal/media"
 )
 
 // The first or last usable window becomes a part that stays as it is only
@@ -180,6 +182,89 @@ func TestCheckQuietEnd(t *testing.T) {
 		if len(f.Breaks) != 1 || off > 2 {
 			t.Errorf("at the start %t: sent %s, %d of %d lines off, %d in the quiet part\n%s", start, f, off, len(cues), quiet, r.log)
 		}
+	}
+}
+
+// The last lines of a subtitle whose last part is off, where the windows at the
+// end hear nothing: they are listened for once more. Heard at the part's shift
+// they go with it, heard elsewhere or by nobody nothing is sent, and a few of
+// them take it as before. A last part that stays as it is needs none of it.
+func TestCheckUnheardEnding(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		from   float64 // where the unheard lines begin, of all
+		shifts [2]int64
+		again  func(ms int64) (float64, bool) // what the windows after those at the end hear of them
+		err    string
+	}{
+		{"nobody hears them", 0.82, [2]int64{0, -2160}, nil, "nobody was heard saying them"},
+		{"heard the second time", 0.82, [2]int64{0, -2160}, func(ms int64) (float64, bool) { return float64(ms - 2160), true }, ""},
+		{"heard where they are", 0.82, [2]int64{0, -2160}, func(ms int64) (float64, bool) { return float64(ms), true }, "heard the last lines at"},
+		{"a few", 0.95, [2]int64{0, -2160}, nil, ""},
+		{"the last part stays", 0.82, [2]int64{2160, 0}, nil, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cues := film(43, filmMs)
+			m, q := len(cues)*55/100, int(c.from*float64(len(cues)))
+			sceneGap(cues, m, 4000)
+			shift := func(ms int64) int64 {
+				if ms < cues[m].StartMs {
+					return c.shifts[0]
+				}
+				return c.shifts[1]
+			}
+			st, late := media.WindowStarts(filmMs), map[int64]bool{}
+			place := func(ms int64) (float64, bool) {
+				if ms >= cues[q].StartMs {
+					return 0, false
+				}
+				return float64(ms + shift(ms)), true
+			}
+			r := breakRig(t, cues, place, true, 43)
+			hear := r.av.hearAt
+			r.av.hearAt = func(at int64) Transcript {
+				if at < st[len(st)-1] {
+					return hear(at)
+				}
+				if !strings.Contains(r.log.String(), "listening once more") {
+					return hear(at)
+				}
+				late[at] = true
+				rnd := lcg(uint64(at))
+				return hearWindow(cues, at, func(ms int64) (float64, bool) {
+					if ms >= cues[q].StartMs && c.again != nil {
+						return c.again(ms)
+					}
+					return place(ms)
+				}, "en", &rnd, true).Tr
+			}
+			err := r.run()
+			if len(late) > endAsksMax {
+				t.Errorf("%d more windows, at most %d", len(late), endAsksMax)
+			}
+			if c.err != "" {
+				if !errors.Is(err, errRule) || !strings.Contains(err.Error(), c.err) {
+					t.Errorf("%v, want %q\n%s", err, c.err, r.log)
+				}
+				r.noSync(t)
+				return
+			}
+			if err != nil {
+				t.Fatalf("%v\n%s", err, r.log)
+			}
+			f, off := r.syncBody(t), 0
+			for _, x := range cues {
+				if abs64(fixedAt(f, x.StartMs)-x.StartMs-shift(x.StartMs)) > 300 {
+					off++
+				}
+			}
+			if off > 2 || len(f.Breaks) != 1 {
+				t.Errorf("sent %s, %d lines off\n%s", f, off, r.log)
+			}
+			if c.shifts[1] == 0 && len(late) > 0 {
+				t.Errorf("%d more windows for a part that stays\n%s", len(late), r.log)
+			}
+		})
 	}
 }
 
