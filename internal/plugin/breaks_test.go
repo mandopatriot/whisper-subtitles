@@ -2491,13 +2491,15 @@ func TestCheckBreakEndOnlyPart(t *testing.T) {
 		late  float64
 		again func(n int) (off float64, heard bool) // the nth line only an overlapping window hears
 		err   string
+		dim   bool // the first windows there don't make out every third line, and that one does
 	}{
-		{"closing lines right all along", 0, nil, ""},
-		{"closing lines off too", 2000, func(int) (float64, bool) { return 2000, true }, ""},
-		{"new lines at another shift", 2000, func(int) (float64, bool) { return 3500, true }, "an extra window in that stretch heard them at"},
-		{"two new lines", 2000, func(n int) (float64, bool) { return 2000, n < 2 }, "heard too few to back them"},
-		{"no new line", 2000, func(int) (float64, bool) { return 0, false }, "heard too few to back them"},
-		{"three new lines, one elsewhere", 2000, func(n int) (float64, bool) { return []float64{2000, 2000, 3500}[min(n, 2)], n < 3 }, "heard too few to back them"},
+		{"closing lines right all along", 0, nil, "", false},
+		{"closing lines off too", 2000, func(int) (float64, bool) { return 2000, true }, "", false},
+		{"new lines at another shift", 2000, func(int) (float64, bool) { return 3500, true }, "an extra window in that stretch heard them at", false},
+		{"two new lines", 2000, func(n int) (float64, bool) { return 2000, n < 2 }, "heard too few to back them", false},
+		{"no new line", 2000, func(int) (float64, bool) { return 0, false }, "heard too few to back them", false},
+		{"three new lines, one elsewhere", 2000, func(n int) (float64, bool) { return []float64{2000, 2000, 3500}[min(n, 2)], n < 3 }, "heard too few to back them", false},
+		{"only lines missed before", 2000, func(int) (float64, bool) { return 0, false }, "heard too few to back them", true},
 	} {
 		late := c.late
 		t.Run(c.name, func(t *testing.T) {
@@ -2513,6 +2515,10 @@ func TestCheckBreakEndOnlyPart(t *testing.T) {
 			}
 			sceneGap(cues, a, 3000)
 			sceneGap(cues, b, 3000)
+			missed := map[int64]bool{}
+			for i := b; i < len(cues); i += 3 {
+				missed[cues[i].StartMs] = true
+			}
 			place := func(ms int64) (float64, bool) {
 				switch {
 				case ms < cues[a].StartMs:
@@ -2532,6 +2538,12 @@ func TestCheckBreakEndOnlyPart(t *testing.T) {
 				if at < lastEnd || len(ends) < 2 {
 					if at >= lastEnd {
 						ends = append(ends, at)
+						if rnd := lcg(uint64(at)); c.dim {
+							return hearWindow(cues, at, func(ms int64) (float64, bool) {
+								v, _ := place(ms)
+								return v, !missed[ms]
+							}, "en", &rnd, true).Tr
+						}
 					}
 					return hear(at)
 				}

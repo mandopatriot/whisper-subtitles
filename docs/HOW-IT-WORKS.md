@@ -225,7 +225,22 @@ because the pieces around them were quiet, the plugin listens to an extra
 piece in that stretch: if it agrees, it is the third; if it hears another
 shift, or no extra piece hears enough, the subtitle is left alone. Two at the
 start or the end that need no shift don't need a third, since nothing is moved
-there. A
+there. Where there is no room for an extra piece between those already heard,
+or those heard too little, one may overlap them. Then only lines said where no
+piece has listened yet count, and three of them have to be heard at that shift.
+
+A first or last part that starts less than 0.65 seconds early stays as it is, as
+a whole subtitle does: people's subtitles often show a line a little before it
+is said. When no part is left to move, the subtitle counts as in sync.
+
+A last part that does move is checked to its end. When more than 10% of the
+lines come after the last one heard at its shift, the plugin listens there
+again, to at most two pieces. A few lines in each of several pieces count
+together: four or more at that shift, and more than were heard elsewhere. If a
+piece hears the last lines a second or more from it, or more than 15% are still
+unheard at it, the subtitle is left alone. Between the two the fix is sent, and
+the log says so. These pieces and the overlapping ones are at most three for
+one check. A
 stretch that two or more of its own pieces contradict is never given a
 shift they don't hear; the subtitle is left alone instead.
 
@@ -322,7 +337,8 @@ their own. With one alone at a shift a second or more away, the subtitle is
 left alone, unless its lines are better left as they are (above). One 0.3 to 1
 second off doesn't count, since closing songs read like that. Where Whisper
 fails on a piece there or gives no answer in time, the check goes on without
-it.
+it. Only while more than 15% of the lines are unheard at the last part's shift
+does a lost piece stop the check, and it is tried again later.
 
 The opening is checked the same way when more than 5% of the lines come
 before the first line heard at the first part's shift, with up to three more
@@ -374,7 +390,8 @@ waits for the next minute and goes on.
 
 - **Word timings give precise sync.** When the server returns a time for
   every word, the plugin fixes lines late by 0.3 seconds or more, and,
-  where one shift fixes them (no frame-rate change), lines early by 0.65
+  where one shift fixes them (no frame-rate change) and at both ends of a
+  subtitle with [breaks](#another-cut), lines early by 0.65
   seconds or more: people's subtitles often show a line a little before it
   is spoken, and in testing correct ones read up to 0.6 seconds early. Servers built on Faster-Whisper return them (Whisper Pro
   ASR's FASTER-WHISPER engine, whisper-asr-webservice with

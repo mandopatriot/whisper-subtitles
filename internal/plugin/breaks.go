@@ -41,7 +41,9 @@ import (
 // where more than breakMaxUnheardShare do, the subtitle is left alone even
 // with no window there at all: a third part no window made out, as where a
 // film's last stretch is music, would otherwise be given the shift of the
-// part before it.
+// part before it. For the end that is only the first limit: it is listened to
+// again (confirmEnding), and more than endUnheardShare still unheard stops the
+// fix.
 //
 // Where the shift changes is then found with probe windows between the two
 // parts, halving the stretch each time (or, when the middle was heard and
@@ -61,8 +63,9 @@ const (
 	confirmMaxTries    = 3 // extra windows to find a short part's third
 	// With breaks, at most this share of the lines may lie before the first
 	// line heard at the first part's shift, and as much after the last heard
-	// at the last part's. In testing, good fixes had up to 26% there (a
-	// film's opening battle no window made out) and a missed third part 38%.
+	// at the last part's, where endUnheardShare is stricter in the end. In
+	// testing, good fixes had up to 26% there (a film's opening battle no
+	// window made out) and a missed third part 38%.
 	breakMaxUnheardShare = 0.30
 	// Past this share of the lines beyond an end part, one usable window
 	// there at another shift leaves the subtitle alone. Closer to the end a
@@ -584,7 +587,7 @@ func (k *checker) confirmOpening(ctx context.Context, who string, v video, t med
 		}
 	}
 	if share := float64(head) / float64(len(cues)); odd == nil && share > endMinShare {
-		k.logf("%s: the first %d lines (%.0f%%) take the first part's shift, %+d ms, and no window heard them", who, head, 100*share, g.OffsetMs)
+		k.logf("%s: the first %d lines (%.0f%%) take the first part's shift, %+d ms, and no window heard them at it", who, head, 100*share, g.OffsetMs)
 	}
 	return odd, nil
 }
@@ -593,10 +596,10 @@ func (k *checker) confirmOpening(ctx context.Context, who string, v video, t med
 // stretch (between the parts around it) until one hears fitMinAnchors lines:
 // at the part's shift it is the part's third window; at another shift, or
 // with no extra window hearing enough, the subtitle is left alone. Where no
-// place is left for a window that hears only lines of its own, one may
-// overlap those heard, and just the lines none of them heard count. A part at
-// an end that stays as it is (staysPut) needs none. It gives the windows it
-// heard, the overlapping ones in ends as well.
+// place is left for a window that hears only lines of its own, or those heard
+// too few, one may overlap them, and just the lines said where none of them
+// listened count. A part at an end that stays as it is (staysPut) needs none.
+// It gives the windows it heard, the overlapping ones in ends as well.
 func (k *checker) confirmParts(ctx context.Context, who string, v video, t media.Track, lang, subLang string, durMs int64, cues []Cue, wins []WindowText, ends endWindows, r FitResult) (more []WindowText, err error) {
 	if r.k == 0 {
 		r.k = 1
@@ -649,9 +652,11 @@ func (k *checker) confirmParts(ctx context.Context, who string, v video, t media
 		tries, backed := 0, false
 		known := linesOf(r.anchors) // those a window heard
 		spans := slices.Clone(wins)
+		said := func(ms int64) int64 { return r.scale(ms) + int64(math.Round(g.raw)) }
 		// ask hears the window at st. Of one that overlaps another only the
-		// lines no window has heard yet count (fresh). One in ends was heard
-		// already.
+		// lines said where no window has listened count (fresh): one that was
+		// missed there and is made out now is the same speech. One in ends was
+		// heard already.
 		ask := func(st int64, fresh bool) error {
 			tries++
 			name := fmt.Sprintf("%s, part %d, extra window %d at %s", who, i+1, tries, srtStamp(st))
@@ -671,6 +676,7 @@ func (k *checker) confirmParts(ctx context.Context, who string, v video, t media
 			if fresh {
 				ends[st] = w
 			}
+			before := spans
 			spans, more = append(spans, w), append(more, w) // not asked again, heard or not
 			if w.Err != nil {
 				k.logf("%s: not heard: %v", name, w.Err)
@@ -686,7 +692,9 @@ func (k *checker) confirmParts(ctx context.Context, who string, v video, t media
 			what := "lines"
 			if fresh {
 				what = "new lines"
-				as = slices.DeleteFunc(as, func(a anchor) bool { return known[a.first] || known[a.last] })
+				as = slices.DeleteFunc(as, func(a anchor) bool {
+					return known[a.first] || known[a.last] || listened(cues[a.first], before, durMs, said) || listened(cues[a.last], before, durMs, said)
+				})
 			}
 			maps.Copy(known, linesOf(as))
 			if len(as) < fitMinAnchors {
@@ -720,8 +728,9 @@ func (k *checker) confirmParts(ctx context.Context, who string, v video, t media
 				break
 			}
 		}
-		// No room for one that hears only its own: lines between the part's
-		// windows, or beside them at the end it reaches to, are new as well.
+		// No room for one that hears only its own, or they heard too few: lines
+		// between the part's windows, or beside them at the end it reaches to,
+		// are new as well.
 		from, to := wins[g.FirstWin].BaseMs, wins[g.LastWin].endMs(durMs)
 		if i == 0 {
 			from = 0
@@ -737,7 +746,7 @@ func (k *checker) confirmParts(ctx context.Context, who string, v video, t media
 			}
 		}
 		for !backed && len(ends) < endAsksMax {
-			st, ok := freshStart(cues, known, spans, ends, from, to, durMs, v.Duration(), func(ms int64) int64 { return r.scale(ms) + int64(math.Round(g.raw)) })
+			st, ok := freshStart(cues, known, spans, ends, from, to, durMs, v.Duration(), said)
 			if !ok {
 				break
 			}
@@ -769,6 +778,13 @@ func linesOf(as []anchor) map[int]bool {
 	return out
 }
 
+// listened says whether one of wins reaches over the whole of line c, whether
+// it was made out there or not. said is when a line is spoken.
+func listened(c Cue, wins []WindowText, durMs int64, said func(ms int64) int64) bool {
+	a, b := said(c.StartMs), said(c.EndMs)
+	return slices.ContainsFunc(wins, func(w WindowText) bool { return a >= w.BaseMs && b <= w.endMs(durMs) })
+}
+
 // freshStart gives where a window holds the most lines that are said between
 // from and to and that nobody has listened to: none of them is known (heard),
 // and no window of wins reaches over it. It may overlap those. said is when a
@@ -778,7 +794,7 @@ func freshStart(cues []Cue, known map[int]bool, wins []WindowText, ends endWindo
 	for i, c := range cues {
 		a, b := said(c.StartMs), said(c.EndMs)
 		if known[i] || a < from || b > min(to, videoMs) || len(tokens(c.Text)) < fitMinTokens ||
-			slices.ContainsFunc(wins, func(w WindowText) bool { return a >= w.BaseMs && b <= w.endMs(durMs) }) {
+			listened(c, wins, durMs, said) {
 			continue
 		}
 		ts = append(ts, [2]int64{a, b})
@@ -842,6 +858,9 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 	for s := 1; s < len(segs); s++ {
 		part = s - 1
 		a, b := segs[s-1], segs[s]
+		if a.OffsetMs == b.OffsetMs {
+			continue // both stay as they are, so nothing changes between them
+		}
 		lo, hi := float64(wins[a.LastWin].BaseMs), float64(wins[b.FirstWin].endMs(durMs))
 		type mark struct {
 			anchor
@@ -1267,8 +1286,8 @@ func (k *checker) placeBreaks(ctx context.Context, who string, v video, t media.
 	for i := range segs {
 		part = i
 		for c := range heard[i] {
-			if seg := segmentAt(plan, cues[c].StartMs); seg != i {
-				return nil, rule("the line at %s was heard at %+d ms but would move by %+d ms", srtStamp(cues[c].StartMs), segs[i].OffsetMs, plan[seg].OffsetMS)
+			if to := plan[segmentAt(plan, cues[c].StartMs)].OffsetMS; to != segs[i].OffsetMs {
+				return nil, rule("the line at %s was heard at %+d ms but would move by %+d ms", srtStamp(cues[c].StartMs), segs[i].OffsetMs, to)
 			}
 			if gone[c] {
 				return nil, rule("the line at %s was heard in the audio but would be left out at a break", srtStamp(cues[c].StartMs))

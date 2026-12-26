@@ -306,17 +306,6 @@ func leaveEarly(segs []fitSegment) []fitSegment {
 	return segs
 }
 
-// realBreaks leaves out the breaks of a fix after which nothing changes, as
-// between an end left as it is (leaveEarly) and a part that is right.
-func realBreaks(fix SyncFix) []SyncBreak {
-	at := fix.OffsetMS
-	return slices.DeleteFunc(slices.Clone(fix.Breaks), func(b SyncBreak) bool {
-		same := b.OffsetMS == at
-		at = b.OffsetMS
-		return same
-	})
-}
-
 // beyond says whether window w lies further from part g than window o does.
 func beyond(w, o int, g fitSegment) bool {
 	if w < g.FirstWin {
@@ -365,7 +354,6 @@ func (k *checker) fixWithBreaks(ctx context.Context, who string, v video, t medi
 		if err == nil {
 			fix = SyncFix{OffsetMS: r.OffsetMs, FromFPS: r.FromFPS, ToFPS: r.ToFPS}
 			fix.Breaks, err = k.placeBreaks(ctx, who, v, t, lang, subLang, durMs, cues, wins, r)
-			fix.Breaks = realBreaks(fix)
 		}
 		return fix, err
 	}
@@ -429,11 +417,36 @@ func (k *checker) confirmEnding(ctx context.Context, who string, v video, t medi
 	g := r.Segments[n]
 	_, tail := unheardEnds(r.Segments, r.anchors, len(cues))
 	last := len(cues) - 1 - tail // the last line heard at the part's shift
+	// A few lines in each of the windows there, too few in any to count alone,
+	// tell it together: quietEndLines at the part's shift, and more than not.
+	pool := map[int]anchor{} // by line, the nearer one when two windows heard it
+	together := func(as []anchor) {
+		off := func(a anchor) float64 { return math.Abs(a.d - g.raw) }
+		for _, a := range as {
+			if b, had := pool[a.first]; !had || off(a) < off(b) {
+				pool[a.first] = a
+			}
+		}
+		near, all, to := 0, 0, last
+		for _, a := range pool {
+			if a.last <= last {
+				continue
+			}
+			if all++; off(a) <= fitInlierTolMs {
+				near, to = near+1, max(to, a.last)
+			}
+		}
+		if near >= quietEndLines && 2*near > all {
+			last = to
+		}
+	}
+	together(slices.DeleteFunc(slices.Clone(r.anchors), func(a anchor) bool { return a.window <= g.LastWin }))
 	hear := func(w WindowText) error {
 		if w.Err != nil || !heardIn(w, subLang) {
 			return nil
 		}
 		as := slices.DeleteFunc(anchorsFor(r.cands, []WindowText{w}, []bool{true}, r.k, r.words), func(a anchor) bool { return a.last <= last })
+		together(as)
 		if len(as) < fitMinAnchors {
 			return nil
 		}
@@ -449,7 +462,7 @@ func (k *checker) confirmEnding(ctx context.Context, who string, v video, t medi
 			return partError{fmt.Errorf("%w: a window at %s heard the last lines at %+d ms, not at the last part's %+d ms; the end of the subtitle is not given a shift it isn't heard at",
 				errRule, srtStamp(w.BaseMs), int64(math.Round(m/10)*10), g.OffsetMs), n}
 		}
-		last = to
+		last = max(last, to)
 		return nil
 	}
 	for _, st := range slices.Sorted(maps.Keys(ends)) {
@@ -491,6 +504,8 @@ func (k *checker) confirmEnding(ctx context.Context, who string, v video, t medi
 		}
 		if lost != nil { // so few don't stop the fix, so neither does this
 			k.logf("%s: extra window at %s: %v; going on without it", who, srtStamp(st), lost)
+			w.Err = fmt.Errorf("lost: %v", lost) // not asked again, and no reason to try again
+			ends[st] = w
 			break
 		}
 		if w.Err != nil {
@@ -503,11 +518,11 @@ func (k *checker) confirmEnding(ctx context.Context, who string, v video, t medi
 		}
 	}
 	if share() > endUnheardShare {
-		return partError{fmt.Errorf("%w: the last %d lines (%.0f%%) come after the last line heard at the last part's shift, %+d ms, and nobody was heard saying them; they are not given a shift nobody heard",
+		return partError{fmt.Errorf("%w: the last %d lines (%.0f%%) come after the last line heard at the last part's shift, %+d ms, and no window heard them at it; they are not given a shift nobody heard",
 			errRule, len(cues)-1-last, 100*share(), g.OffsetMs), n}
 	}
 	if share() > endListenShare {
-		k.logf("%s: the last %d lines (%.0f%%) take the last part's shift, %+d ms, and no window heard them", who, len(cues)-1-last, 100*share(), g.OffsetMs)
+		k.logf("%s: the last %d lines (%.0f%%) take the last part's shift, %+d ms, and no window heard them at it", who, len(cues)-1-last, 100*share(), g.OffsetMs)
 	}
 	return nil
 }

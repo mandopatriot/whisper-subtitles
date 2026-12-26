@@ -668,6 +668,7 @@ func fitSubtitle(cues []Cue, subLang string, wins []WindowText) FitResult {
 	}
 	noFPS := len(none.inlierWins)
 	noneSegs := partsAt(none)
+	bothStay := false // parts, and leaveEarly leaves none of them to move
 	if len(noneSegs) > 1 {
 		noFPS = max(noFPS, inParts(noneSegs))
 	}
@@ -714,7 +715,10 @@ func fitSubtitle(cues []Cue, subLang string, wins []WindowText) FitResult {
 		// keeping, and one that reads the other way backs no shift for the rest.
 		alone := len(segs) == 1 && segs[0].OffsetMs > 0 && segs[0].OffsetMs < fitPreRollMs
 		if words && !alone {
-			segs = leaveEarly(keepEnds(segs, none.anchors))
+			segs = keepEnds(leaveEarly(segs), none.anchors)
+		}
+		if bothStay = len(noneSegs) > 1 && len(segs) == 0; bothStay {
+			best = none
 		}
 		if len(segs) > 1 {
 			f := fitWithBreaks(r, segs, none.anchors, none.anchors, cands, words, minShift, cues, at)
@@ -727,6 +731,9 @@ func fitSubtitle(cues []Cue, subLang string, wins []WindowText) FitResult {
 	}
 
 	r.Usable, r.Inliers, r.Anchors = best.usable, len(best.inlierWins), len(best.anchors)
+	if bothStay {
+		r.Inliers = inParts(noneSegs) // each agrees with its own part
+	}
 	r.cands, r.anchors, r.before, r.words = cands, best.anchors, none.anchors, words
 	r.SpreadMs = int64(math.Round(best.spread))
 	r.OffsetMs = int64(math.Round(best.b/10) * 10)
@@ -744,11 +751,17 @@ func fitSubtitle(cues []Cue, subLang string, wins []WindowText) FitResult {
 		r.TooFew = true
 		return fail(f, a...)
 	}
+	early := func() FitResult {
+		r.inSync = true
+		return fail("already in sync (with %s timings, lines up to %d ms before the speech are left alone, as people's subtitles often start early)", timingWords(r.Timing), fitPreRollMs)
+	}
 	switch {
 	case r.Usable < fitMinUsable:
 		return tooFew("only %d windows have %d or more matched lines (need %d)", r.Usable, fitMinAnchors, fitMinUsable)
 	case r.Inliers < fitMinInliers || float64(r.Inliers) < fitMinInlierShare*float64(r.Usable):
 		return tooFew("only %d of %d usable windows agree on the offset (need %d and %.0f%%)", r.Inliers, r.Usable, fitMinInliers, fitMinInlierShare*100)
+	case bothStay:
+		return early()
 	case best.k != 1 && r.Inliers < fitMinInliersFPS:
 		return tooFew("a frame-rate change needs %d agreeing windows, has %d", fitMinInliersFPS, r.Inliers)
 	case best.k == 1 && abs64(r.OffsetMs) < oneShiftMin:
@@ -768,8 +781,7 @@ func fitSubtitle(cues []Cue, subLang string, wins []WindowText) FitResult {
 	// comes after the fit rules, so a subtitle that doesn't fit says so.
 	// Other phrases than subgen's stop at their 1000 ms minimum before this.
 	case best.k == 1 && r.OffsetMs > 0 && r.OffsetMs < fitPreRollMs:
-		r.inSync = true
-		return fail("already in sync (with %s timings, lines up to %d ms before the speech are left alone, as people's subtitles often start early)", timingWords(r.Timing), fitPreRollMs)
+		return early()
 	case abs64(r.OffsetMs) > fitMaxOffsetMs:
 		return fail("offset %d ms is over HolyArrs's %d ms limit", r.OffsetMs, fitMaxOffsetMs)
 	}

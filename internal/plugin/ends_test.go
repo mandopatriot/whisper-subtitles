@@ -197,7 +197,7 @@ func TestCheckUnheardEnding(t *testing.T) {
 		again  func(ms int64) (float64, bool) // what the windows after those at the end hear of them
 		err    string
 	}{
-		{"nobody hears them", 0.82, [2]int64{0, -2160}, nil, "nobody was heard saying them"},
+		{"nobody hears them", 0.82, [2]int64{0, -2160}, nil, "no window heard them at it"},
 		{"heard the second time", 0.82, [2]int64{0, -2160}, func(ms int64) (float64, bool) { return float64(ms - 2160), true }, ""},
 		{"a song, heard 0.6 s off", 0.82, [2]int64{0, -2160}, func(ms int64) (float64, bool) { return float64(ms - 1560), true }, ""},
 		{"heard where they are", 0.82, [2]int64{0, -2160}, func(ms int64) (float64, bool) { return float64(ms), true }, "heard the last lines at"},
@@ -281,9 +281,13 @@ func TestUnheardEndingHeardOnce(t *testing.T) {
 	for _, c := range []struct {
 		name         string
 		heard, fails bool
-	}{{"heard", true, false}, {"unheard", false, false}, {"unreadable", false, true}} {
+		lost         bool
+	}{{"heard", true, false, false}, {"unheard", false, false, false}, {"unreadable", false, true, false}, {"lost", true, false, true}} {
 		cues := film(43, filmMs)
 		m, q := len(cues)*55/100, len(cues)*82/100
+		if c.lost { // so few that the fix goes out all the same
+			q = len(cues) * 87 / 100
+		}
 		sceneGap(cues, m, 4000)
 		place := func(all bool) func(ms int64) (float64, bool) {
 			return func(ms int64) (float64, bool) {
@@ -315,6 +319,9 @@ func TestUnheardEndingHeardOnce(t *testing.T) {
 			}
 			return nil
 		}
+		if c.lost {
+			r.av.onCall = func(int) error { return errASRLost }
+		}
 		ends := endWindows{}
 		var first error
 		for try := 1; try <= 2; try++ {
@@ -330,7 +337,7 @@ func TestUnheardEndingHeardOnce(t *testing.T) {
 				reads = 0
 				continue
 			}
-			if c.heard && reads > 0 || len(seen) > endAsksMax || (err == nil) != (first == nil) {
+			if c.heard && !c.lost && reads > 0 || len(seen) > endAsksMax || (err == nil) != (first == nil) {
 				t.Errorf("%s, the second time: %d windows read, %v, before %v", c.name, reads, err, first)
 			}
 		}
@@ -394,13 +401,13 @@ func TestCheckEndPartALittleEarly(t *testing.T) {
 		{"0.4 s early", []float64{-2000, 400}, []int64{-2000, 0}},
 		{"0.9 s early", []float64{-2000, 900}, []int64{-2000, 900}},
 		{"0.4 s late", []float64{2000, -400}, []int64{2000, -400}},
-		{"right before it", []float64{0, 400}, nil},
-		{"after a part that is right", []float64{-2000, 0, 400}, []int64{-2000, 0, 0}},
+		{"right before it", []float64{-100, 550}, nil},
+		{"after a part that is right", []float64{-2000, -100, 550}, []int64{-2000, 0, 0}},
 		{"the first 0.4 s early", []float64{400, -2000}, []int64{0, -2000}},
 		{"the first 0.9 s early", []float64{900, -2000}, []int64{900, -2000}},
 		{"the first 0.4 s late", []float64{-400, 2000}, []int64{-400, 2000}},
-		{"right after it", []float64{400, 0}, nil},
-		{"before a part that is right", []float64{400, 0, -2000}, []int64{0, 0, -2000}},
+		{"right after it", []float64{550, -100}, nil},
+		{"before a part that is right", []float64{550, -100, -2000}, []int64{0, 0, -2000}},
 		{"both ends", []float64{400, -2000, 500}, []int64{0, -2000, 0}},
 		{"in the middle", []float64{-2000, 400, 2500}, []int64{-2000, 400, 2500}},
 	} {
@@ -421,7 +428,7 @@ func TestCheckEndPartALittleEarly(t *testing.T) {
 			r := breakRig(t, cues, func(ms int64) (float64, bool) { return float64(ms) + c.parts[part(ms)], true }, true, 43)
 			err := r.run()
 			if c.want == nil {
-				if !errors.Is(err, errRule) {
+				if !errors.Is(err, errRule) || !strings.Contains(err.Error(), "already in sync (with word timings, lines up to 650 ms before") {
 					t.Errorf("%v\n%s", err, r.log)
 				}
 				r.noSync(t)
@@ -552,5 +559,136 @@ func TestUnheardEndingWindowLost(t *testing.T) {
 			t.Errorf("%v from %.2f: %v\n%s", c.err, c.from, err, r.log)
 		}
 		r.noSync(t)
+	}
+}
+
+// Two lines a window at most, as in a loud ending: none counts alone. Together
+// they were heard at the last part's shift, or two of three were not.
+func TestCheckEndingHeardALineAtATime(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		at   int64 // two of three of them
+		err  string
+	}{{"at the part's shift", -2160, ""}, {"most of them elsewhere", -3660, "no window heard them at it"}} {
+		cues := film(43, filmMs)
+		m, q := len(cues)*55/100, len(cues)*82/100
+		sceneGap(cues, m, 4000)
+		var said []int64 // the lines after q that are made out
+		for _, x := range cues[q:] {
+			if n := len(said); len(tokens(x.Text)) >= fitMinTokens && (n < 2 || x.StartMs > said[n-2]+media.WindowMs+5000) {
+				said = append(said, x.StartMs)
+			}
+		}
+		r := breakRig(t, cues, func(ms int64) (float64, bool) {
+			switch {
+			case ms < cues[m].StartMs:
+				return float64(ms), true
+			case ms < cues[q].StartMs:
+				return float64(ms - 2160), true
+			}
+			if i := slices.Index(said, ms); i%3 == 0 {
+				return float64(ms - 2160), true
+			} else {
+				return float64(ms + c.at), i > 0
+			}
+		}, true, 43)
+		err := r.run()
+		if c.err != "" {
+			if !errors.Is(err, errRule) || !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%s: %v\n%s", c.name, err, r.log)
+			}
+			r.noSync(t)
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v\n%s", c.name, err, r.log)
+			continue
+		}
+		if f := r.syncBody(t); len(f.Breaks) != 1 || abs64(f.Breaks[0].OffsetMS+2160) > 50 {
+			t.Errorf("%s: sent %s\n%s", c.name, f, r.log)
+		}
+	}
+}
+
+// Seven windows right and five half a second early: nothing to move, so it is
+// in sync, not a subtitle too few windows agree on. That one is tried again
+// when a window was lost.
+func TestCheckBothPartsStay(t *testing.T) {
+	for _, lose := range []bool{false, true} {
+		cues := film(43, filmMs)
+		cut := cues[len(cues)/2].StartMs
+		r := breakRig(t, cues, func(ms int64) (float64, bool) {
+			if ms < cut {
+				return float64(ms - 200), true
+			}
+			return float64(ms + 500), true
+		}, true, 43)
+		if lose {
+			r.av.onCall = func(n int) error {
+				if n == 3 {
+					return errASRLost
+				}
+				return nil
+			}
+		}
+		if err := r.run(); !errors.Is(err, errRule) || errors.Is(err, errCutOff) || !strings.Contains(err.Error(), "already in sync (with word timings, lines up to 650 ms before") {
+			t.Errorf("a window lost %v: %v\n%s", lose, err, r.log)
+		}
+		r.noSync(t)
+	}
+}
+
+// A lone window at an end, heard late, is kept as it is. That makes the part
+// beside it no part in the middle: a little early, it stays too.
+func TestFitEarlyPartBesideALoneWindow(t *testing.T) {
+	cues := film(43, filmMs)
+	for _, first := range []bool{false, true} {
+		wins := hearWords(cues, filmMs, 1, 0, "en", 43)
+		for i := range wins {
+			far := i // from the end the lone window is at
+			if !first {
+				far = len(wins) - 1 - i
+			}
+			switch {
+			case far == 0:
+				wins[i] = hearWords(cues, filmMs, 1, -450, "en", 43)[i]
+			case far <= 5:
+				wins[i] = hearWords(cues, filmMs, 1, 600, "en", 43)[i]
+			default:
+				wins[i] = hearWords(cues, filmMs, 1, -3000, "en", 43)[i]
+			}
+		}
+		r := fitSubtitle(cues, "en", wins)
+		if !r.Sync || slices.ContainsFunc(r.Segments, func(g fitSegment) bool { return g.OffsetMs != 0 && g.OffsetMs > -2900 }) {
+			t.Errorf("the lone window first %v: %s, parts %+v", first, r, r.Segments)
+		}
+	}
+}
+
+// Where two parts next to each other both stay as they are nothing changes, so
+// lines mixed together there don't stop the break that is needed, and nothing
+// is listened for to place it.
+func TestCheckNoBreakBetweenPartsThatStay(t *testing.T) {
+	cues := film(43, filmMs)
+	a, b := len(cues)/3, len(cues)*2/3
+	sceneGap(cues, b, 4000)
+	n := map[int64]int{}
+	for i, q := range cues {
+		n[q.StartMs] = i
+	}
+	r := breakRig(t, cues, func(ms int64) (float64, bool) {
+		switch i := n[ms]; {
+		case i >= b:
+			return float64(ms - 2000), true
+		case i >= a+20 || i >= a-20 && i%2 == 0:
+			return float64(ms - 100), true
+		}
+		return float64(ms + 550), true
+	}, true, 43)
+	if err := r.run(); err != nil {
+		t.Fatalf("%v\n%s", err, r.log)
+	}
+	if f := r.syncBody(t); f.OffsetMS != 0 || len(f.Breaks) != 1 || abs64(f.Breaks[0].OffsetMS+2000) > 50 || strings.Contains(r.log.String(), "break 1") {
+		t.Errorf("sent %s\n%s", f, r.log)
 	}
 }
