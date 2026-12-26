@@ -1,7 +1,7 @@
 {
   "id": "whisper-subtitles",
   "name": "HolySubtitles",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "author": "mandopatriot",
   "description": "Writes subtitles from the video's audio and lines up saved subtitles with the speech, using your own Whisper server.",
   "long_description": "Two jobs, one Whisper server of your own.\n\nSubtitles from the audio: as a subtitle site, it writes one subtitle per wanted language spoken in the video's dialogue tracks (never commentary or audio description), from 90-second pieces. HolyArrs marks it Written from the audio and prefers any subtitle made by a person.\n\nSync: when HolyArrs saves a subtitle, it listens to pieces of the sound and fixes one that is early, late, made for another frame rate, or (with word timings) for another cut. When it isn't sure, or the subtitle plainly doesn't fit the speech, it leaves it alone and says why; one that doesn't fit can be turned down so HolyArrs looks for another. Every change goes through HolyArrs, so History shows it.",
@@ -13,7 +13,7 @@
     "With word timings (Faster-Whisper, WhisperX, INTEL-WHISPER word timestamps), sync fixes lines 0.3 s late or 0.65 s early; phrases: 1 second (subgen 0.5 s).",
     "Its status page on the plugin's card shows the Whisper server, the queue, and recent syncs and transcriptions."
   ],
-  "whats_new": "Syncs keep a beginning or ending that is right, and fix other cuts of a film more often. A damaged spot in a video costs only its seconds, not the whole subtitle. Lines start closer to the speech. New: Whisper API key. Please keep the name of your subtitle site in HolyArrs as it is.",
+  "whats_new": "A repair for subtitles made for another cut of a film: the last lines are no longer moved when nobody was heard saying them, and a beginning or end that is only a little early stays as it is.",
   "licence": "AGPL-3.0",
   "category": "Subtitles",
   "repo": "https://github.com/mandopatriot/HolySubtitles",
