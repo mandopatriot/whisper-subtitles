@@ -284,19 +284,22 @@ func keepEnds(segs []fitSegment, anchors []anchor) []fitSegment {
 	return append(segs, end(ws[len(ws)-1], func(w int) bool { return w > h.LastWin }, h)...)
 }
 
-// leaveEarly leaves the last part as it is when it would only move its lines
-// later by less than fitPreRollMs, the limit for one shift: right subtitles
-// often show a line that much before it is said, and moved they may be late.
-// It gives nil when no part is left to move. Only the last part: in 768 checks
-// with wrong times made up, two fixes moved one like that, and both were better
-// off without. Six moved a first part like it, one of which was right to.
+// leaveEarly leaves the first and the last part as they are when they would
+// only move their lines later by less than fitPreRollMs, the limit for one
+// shift: right subtitles often show a line that much before it is said, and
+// moved they may be late. It gives nil when no part is left to move. A part in
+// the middle moves: none like it has been seen. In 768 checks with wrong times
+// made up, seven fixes moved such an end, and one of them was right to.
 func leaveEarly(segs []fitSegment) []fitSegment {
-	n := len(segs) - 1
-	if n < 1 || segs[n].OffsetMs <= 0 || segs[n].OffsetMs >= fitPreRollMs {
+	if len(segs) < 2 {
 		return segs
 	}
 	segs = slices.Clone(segs)
-	segs[n].OffsetMs = 0
+	for _, g := range []*fitSegment{&segs[0], &segs[len(segs)-1]} {
+		if g.OffsetMs > 0 && g.OffsetMs < fitPreRollMs {
+			g.OffsetMs = 0
+		}
+	}
 	if !slices.ContainsFunc(segs, func(g fitSegment) bool { return g.OffsetMs != 0 }) {
 		return nil
 	}
@@ -304,7 +307,7 @@ func leaveEarly(segs []fitSegment) []fitSegment {
 }
 
 // realBreaks leaves out the breaks of a fix after which nothing changes, as
-// before a last part left as it is (leaveEarly) after one that is right.
+// between an end left as it is (leaveEarly) and a part that is right.
 func realBreaks(fix SyncFix) []SyncBreak {
 	at := fix.OffsetMS
 	return slices.DeleteFunc(slices.Clone(fix.Breaks), func(b SyncBreak) bool {

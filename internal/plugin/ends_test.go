@@ -228,9 +228,10 @@ func TestCheckSmallStepAtAnEnd(t *testing.T) {
 	}
 }
 
-// A last part a little early stays as it is, by the limit one shift for the
-// whole subtitle has. One that is earlier, or late, still moves.
-func TestCheckLastPartALittleEarly(t *testing.T) {
+// A first or last part a little early stays as it is, by the limit one shift
+// for the whole subtitle has. One that is earlier, or late, still moves, and
+// so does one in the middle.
+func TestCheckEndPartALittleEarly(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		parts []float64 // the shift of each part, the last third in two when there are three
@@ -241,7 +242,13 @@ func TestCheckLastPartALittleEarly(t *testing.T) {
 		{"0.4 s late", []float64{2000, -400}, []int64{2000, -400}},
 		{"right before it", []float64{0, 400}, nil},
 		{"after a part that is right", []float64{-2000, 0, 400}, []int64{-2000, 0, 0}},
-		{"the first part", []float64{400, -2000}, []int64{400, -2000}},
+		{"the first 0.4 s early", []float64{400, -2000}, []int64{0, -2000}},
+		{"the first 0.9 s early", []float64{900, -2000}, []int64{900, -2000}},
+		{"the first 0.4 s late", []float64{-400, 2000}, []int64{-400, 2000}},
+		{"right after it", []float64{400, 0}, nil},
+		{"before a part that is right", []float64{400, 0, -2000}, []int64{0, 0, -2000}},
+		{"both ends", []float64{400, -2000, 500}, []int64{0, -2000, 0}},
+		{"in the middle", []float64{-2000, 400, 2500}, []int64{-2000, 400, 2500}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cues := film(43, filmMs)
