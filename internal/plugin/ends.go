@@ -357,7 +357,7 @@ func (e partError) Unwrap() error { return e.error }
 // report, with any error.
 func (k *checker) fixWithBreaks(ctx context.Context, who string, v video, t media.Track, lang, subLang string, durMs int64, cues []Cue, wins []WindowText, r FitResult) (SyncFix, []WindowText, FitResult, error) {
 	place := func(r FitResult, wins []WindowText) (fix SyncFix, err error) {
-		if err = k.confirmParts(ctx, who, v, t, lang, subLang, durMs, wins, r); err == nil {
+		if _, err = k.confirmParts(ctx, who, v, t, lang, subLang, durMs, cues, wins, r); err == nil {
 			fix = SyncFix{OffsetMS: r.OffsetMs, FromFPS: r.FromFPS, ToFPS: r.ToFPS}
 			fix.Breaks, err = k.placeBreaks(ctx, who, v, t, lang, subLang, durMs, cues, wins, r)
 			fix.Breaks = realBreaks(fix)

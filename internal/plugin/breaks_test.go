@@ -2480,14 +2480,27 @@ func TestCheckBreakUnheardOpening(t *testing.T) {
 // A 30-minute episode with a break just after the usual windows: the two
 // end windows hear the last part, with no room for a third to back them. The
 // closing lines never go out on the middle part's shift: right all along,
-// they stay as they are after a break of their own; at another shift, the
-// subtitle is left alone.
+// they stay as they are after a break of their own; at another shift, a window
+// that overlaps those two has to hear three lines there neither did.
 func TestCheckBreakEndOnlyPart(t *testing.T) {
 	const epMs = 30 * 60_000
 	st := media.WindowStarts(epMs)
 	lastEnd := st[len(st)-1] + media.WindowMs
-	for name, late := range map[string]float64{"closing lines right all along": 0, "closing lines off too": 2000} {
-		t.Run(name, func(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		late  float64
+		again func(n int) (off float64, heard bool) // the nth line only an overlapping window hears
+		err   string
+	}{
+		{"closing lines right all along", 0, nil, ""},
+		{"closing lines off too", 2000, func(int) (float64, bool) { return 2000, true }, ""},
+		{"new lines at another shift", 2000, func(int) (float64, bool) { return 3500, true }, "an extra window in that stretch heard them at"},
+		{"two new lines", 2000, func(n int) (float64, bool) { return 2000, n < 2 }, "heard too few to back them"},
+		{"no new line", 2000, func(int) (float64, bool) { return 0, false }, "heard too few to back them"},
+		{"three new lines, one elsewhere", 2000, func(n int) (float64, bool) { return []float64{2000, 2000, 3500}[min(n, 2)], n < 3 }, "heard too few to back them"},
+	} {
+		late := c.late
+		t.Run(c.name, func(t *testing.T) {
 			cues := film(83, epMs)
 			a, b := 0, 0
 			for i, cu := range cues {
@@ -2511,23 +2524,52 @@ func TestCheckBreakEndOnlyPart(t *testing.T) {
 			}
 			av := cutAV(cues, place, true, 83)
 			av.dur = epMs
+			// The windows after the usual ones: the first two are those at the
+			// end, and a later one also hears lines neither of them reached.
+			var ends []int64
+			hear := av.hearAt
+			av.hearAt = func(at int64) Transcript {
+				if at < lastEnd || len(ends) < 2 {
+					if at >= lastEnd {
+						ends = append(ends, at)
+					}
+					return hear(at)
+				}
+				rnd, fresh := lcg(uint64(at)), map[int64]int{}
+				for _, cu := range cues[b:] {
+					v := cu.StartMs + int64(late)
+					if !slices.ContainsFunc(ends, func(e int64) bool { return v >= e && v < e+media.WindowMs }) {
+						fresh[cu.StartMs] = len(fresh)
+					}
+				}
+				return hearWindow(cues, at, func(ms int64) (float64, bool) {
+					if n, ok := fresh[ms]; ok && c.again != nil {
+						off, heard := c.again(n)
+						return float64(ms) + off, heard
+					}
+					return place(ms)
+				}, "en", &rnd, true).Tr
+			}
 			r := newRig(t, av, cues)
 			err := r.run()
 			if !strings.Contains(r.log.String(), "2 windows at the end") {
 				t.Fatalf("want 2 end windows\n%s", r.log)
 			}
-			if late == 0 {
+			if c.again != nil && !strings.Contains(r.log.String(), "new lines") {
+				t.Errorf("no overlapping window was asked\n%s", r.log)
+			}
+			if c.err == "" {
 				if err != nil {
 					t.Fatalf("%v\n%s", err, r.log)
 				}
 				f := r.syncBody(t)
-				if f.OffsetMS != 0 || len(f.Breaks) != 2 || f.Breaks[0].FromMS != cues[a].StartMs || f.Breaks[1] != (SyncBreak{cues[b].StartMs, 0}) {
-					t.Errorf("sent %s, want breaks at %d and %d, the last lines kept\n%s", f, cues[a].StartMs, cues[b].StartMs, r.log)
+				if f.OffsetMS != 0 || len(f.Breaks) != 2 || f.Breaks[0].FromMS != cues[a].StartMs || f.Breaks[1].FromMS != cues[b].StartMs || abs64(f.Breaks[1].OffsetMS-int64(late)) > 100 {
+					t.Errorf("sent %s, want breaks at %d and %d, the last to %+.0f\n%s", f, cues[a].StartMs, cues[b].StartMs, late, r.log)
 				}
 				return
 			}
-			if !errors.Is(err, errRule) || !strings.Contains(err.Error(), "heard too few to back them") {
-				t.Errorf("%v\n%s", err, r.log)
+			if !errors.Is(err, errRule) || !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%v, want %q\n%s", err, c.err, r.log)
 			}
 			r.noSync(t)
 		})

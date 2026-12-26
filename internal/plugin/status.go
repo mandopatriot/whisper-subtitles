@@ -156,6 +156,9 @@ type syncOutcome struct {
 	Misfit, TurnedDown, WouldTurnDown bool
 	// Report is what the check heard and decided, kept by runJob.
 	Report *syncReport
+	// endAsks counts the windows asked to settle an end or a short part
+	// (endAsksMax).
+	endAsks int
 }
 
 type outcomeKey struct{}
