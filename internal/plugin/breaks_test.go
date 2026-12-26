@@ -1655,7 +1655,7 @@ func TestCheckBreakStrayLine(t *testing.T) {
 // that line nearer its speech, so the fix is sent. In one off by less than the
 // two shifts lie apart it may not, so that one is left alone.
 func TestCheckBreakNearShifts(t *testing.T) {
-	for _, base := range []float64{2500, 400} {
+	for _, base := range []float64{2500, -350} {
 		cues := film(47, filmMs)
 		sceneGap(cues, 700, 3000)
 		cut, end := cues[700].StartMs, cues[len(cues)-1].StartMs
@@ -1674,7 +1674,7 @@ func TestCheckBreakNearShifts(t *testing.T) {
 		}
 		r := breakRig(t, cues, heard, true, 47)
 		err := r.run()
-		if base == 400 {
+		if base == -350 {
 			if !errors.Is(err, errRule) || !strings.Contains(err.Error(), "mixed together") {
 				t.Errorf("%.0f ms off: %v\n%s", base, err, r.log)
 			}

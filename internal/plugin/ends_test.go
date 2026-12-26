@@ -199,6 +199,7 @@ func TestCheckUnheardEnding(t *testing.T) {
 	}{
 		{"nobody hears them", 0.82, [2]int64{0, -2160}, nil, "nobody was heard saying them"},
 		{"heard the second time", 0.82, [2]int64{0, -2160}, func(ms int64) (float64, bool) { return float64(ms - 2160), true }, ""},
+		{"a song, heard 0.6 s off", 0.82, [2]int64{0, -2160}, func(ms int64) (float64, bool) { return float64(ms - 1560), true }, ""},
 		{"heard where they are", 0.82, [2]int64{0, -2160}, func(ms int64) (float64, bool) { return float64(ms), true }, "heard the last lines at"},
 		{"a few", 0.95, [2]int64{0, -2160}, nil, ""},
 		{"the last part stays", 0.82, [2]int64{2160, 0}, nil, ""},

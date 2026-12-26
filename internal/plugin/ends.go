@@ -434,18 +434,16 @@ func (k *checker) confirmEnding(ctx context.Context, who string, v video, t medi
 		ds, to := make([]float64, len(as)), last
 		for i, a := range as {
 			ds[i] = a.d
-			if math.Abs(a.d-g.raw) <= fitInlierTolMs {
+			if math.Abs(a.d-g.raw) < fitTolMs {
 				to = max(to, a.last)
 			}
 		}
 		m := median(ds)
-		switch off := math.Abs(m - g.raw); {
-		case off <= fitInlierTolMs:
-			last = to
-		case off >= fitTolMs: // nearer, it can be a song (endNear)
+		if math.Abs(m-g.raw) >= fitTolMs { // nearer, it can be a song (endNear)
 			return partError{fmt.Errorf("%w: a window at %s heard the last lines at %+d ms, not at the last part's %+d ms; the end of the subtitle is not given a shift it isn't heard at",
 				errRule, srtStamp(w.BaseMs), int64(math.Round(m/10)*10), g.OffsetMs), n}
 		}
+		last = to
 		return nil
 	}
 	for _, st := range slices.Sorted(maps.Keys(ends)) {
