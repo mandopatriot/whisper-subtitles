@@ -80,6 +80,8 @@ type FitResult struct {
 	// inSync is a refusal because most of the subtitle is right as it is;
 	// partOff says a part of it isn't (wrongPart).
 	inSync, partOff bool
+	// stay are the parts when there are several and all stay as they are.
+	stay []fitSegment
 	// Numbers behind the decision, for the log and the evaluation.
 	LangWindows, Usable, Inliers, Anchors int
 	SpreadMs                              int64
@@ -733,6 +735,7 @@ func fitSubtitle(cues []Cue, subLang string, wins []WindowText) FitResult {
 	r.Usable, r.Inliers, r.Anchors = best.usable, len(best.inlierWins), len(best.anchors)
 	if bothStay {
 		r.Inliers = inParts(noneSegs) // each agrees with its own part
+		r.stay = noneSegs
 	}
 	r.cands, r.anchors, r.before, r.words = cands, best.anchors, none.anchors, words
 	r.SpreadMs = int64(math.Round(best.spread))

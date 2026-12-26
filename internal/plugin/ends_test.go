@@ -692,3 +692,40 @@ func TestCheckNoBreakBetweenPartsThatStay(t *testing.T) {
 		t.Errorf("sent %s\n%s", f, r.log)
 	}
 }
+
+// Where both parts stay, a window agrees that is heard at either's shift. So
+// one in the middle that misheard is noise, and one at an end that is off is
+// still told.
+func TestWrongPartWithTwoParts(t *testing.T) {
+	cues := film(43, filmMs)
+	at := func(ms float64) []WindowText { return hearWords(cues, filmMs, 1, ms, "en", 43) }
+	right, early, off := at(-200), at(500), at(-3000)
+	for _, c := range []struct {
+		name string
+		off  int // the window heard 3 s off, from the end the smaller part is at
+		want string
+	}{{"in the middle", 2, ""}, {"at the end", 0, "at an end of the subtitle, heard its lines -30"}} {
+		for _, first := range []bool{false, true} {
+			wins := slices.Clone(right)
+			for i := range wins {
+				far := i
+				if !first {
+					far = len(wins) - 1 - i
+				}
+				if far < 5 {
+					wins[i] = early[i]
+				}
+				if far == c.off {
+					wins[i] = off[i]
+				}
+			}
+			r := fitSubtitle(cues, "en", wins)
+			if r.Sync || !r.inSync {
+				t.Fatalf("%s, the smaller part first %v: %s", c.name, first, r)
+			}
+			if why, wrong := r.wrongPart(cues, "en", wins); wrong != (c.want != "") || !strings.Contains(why, c.want) {
+				t.Errorf("%s, the smaller part first %v: %q, want %q", c.name, first, why, c.want)
+			}
+		}
+	}
+}

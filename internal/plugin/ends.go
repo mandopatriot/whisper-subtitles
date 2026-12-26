@@ -150,7 +150,10 @@ func (r FitResult) wrongPart(cues []Cue, subLang string, wins []WindowText) (why
 		return "", false
 	}
 	heard, sure := windowShifts(r.anchors), clearWindows(r.anchors)
-	agrees := func(w int) bool { return math.Abs(heard[w]-float64(r.OffsetMs)) <= fitInlierTolMs }
+	agrees := func(w int) bool {
+		return math.Abs(heard[w]-float64(r.OffsetMs)) <= fitInlierTolMs ||
+			slices.ContainsFunc(r.stay, func(g fitSegment) bool { return math.Abs(heard[w]-g.raw) <= fitInlierTolMs })
+	}
 	// A window that hears a song or a scene again, which the subtitle has
 	// only once, matches the lines of the first time. A part that is off
 	// still comes after every line heard before it, and before the later ones.
