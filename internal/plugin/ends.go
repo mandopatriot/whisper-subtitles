@@ -356,10 +356,11 @@ func (e partError) Unwrap() error { return e.error }
 // that helps (openingUnsure). It gives the windows and the fit used, for the
 // report, with any error.
 func (k *checker) fixWithBreaks(ctx context.Context, who string, v video, t media.Track, lang, subLang string, durMs int64, cues []Cue, wins []WindowText, r FitResult) (SyncFix, []WindowText, FitResult, error) {
+	ends := endWindows{}
 	place := func(r FitResult, wins []WindowText) (fix SyncFix, err error) {
-		more, err := k.confirmParts(ctx, who, v, t, lang, subLang, durMs, cues, wins, r)
+		more, err := k.confirmParts(ctx, who, v, t, lang, subLang, durMs, cues, wins, ends, r)
 		if err == nil {
-			err = k.confirmEnding(ctx, who, v, t, lang, subLang, durMs, cues, wins, more, r)
+			err = k.confirmEnding(ctx, who, v, t, lang, subLang, durMs, cues, wins, more, ends, r)
 		}
 		if err == nil {
 			fix = SyncFix{OffsetMS: r.OffsetMs, FromFPS: r.FromFPS, ToFPS: r.ToFPS}
@@ -410,8 +411,8 @@ const (
 // the last part's shift, where most of them are said and no window reached.
 // When they are heard at another shift, or too many are still unheard after
 // it, nothing is sent. wins are the windows of r, more the ones confirmParts
-// heard.
-func (k *checker) confirmEnding(ctx context.Context, who string, v video, t media.Track, lang, subLang string, durMs int64, cues []Cue, wins, more []WindowText, r FitResult) error {
+// heard. What it hears goes into ends, and what is there isn't asked again.
+func (k *checker) confirmEnding(ctx context.Context, who string, v video, t media.Track, lang, subLang string, durMs int64, cues []Cue, wins, more []WindowText, ends endWindows, r FitResult) error {
 	n := len(r.Segments) - 1
 	if n < 1 || r.staysPut(n) {
 		return nil
@@ -447,6 +448,11 @@ func (k *checker) confirmEnding(ctx context.Context, who string, v video, t medi
 		}
 		return nil
 	}
+	for _, st := range slices.Sorted(maps.Keys(ends)) {
+		if w := ends[st]; !slices.ContainsFunc(more, func(m WindowText) bool { return m.BaseMs == w.BaseMs }) {
+			more = append(slices.Clone(more), w)
+		}
+	}
 	for _, w := range more {
 		if w.BaseMs < wins[g.FirstWin].BaseMs {
 			continue // another part's
@@ -458,12 +464,11 @@ func (k *checker) confirmEnding(ctx context.Context, who string, v video, t medi
 	wins = slices.Concat(wins, more)
 	said := func(ms int64) int64 { return r.scale(ms) + int64(math.Round(g.raw)) }
 	share := func() float64 { return float64(len(cues)-1-last) / float64(len(cues)) }
-	for i := 1; i <= endMoreWindows && share() > endUnheardShare && moreAtEnds(ctx); i++ {
-		st, ok := freshStart(cues, nil, wins, said(cues[last+1].StartMs), v.Duration(), durMs, v.Duration(), said)
+	for i := 1; i <= endMoreWindows && share() > endUnheardShare && len(ends) < endAsksMax; i++ {
+		st, ok := freshStart(cues, nil, wins, ends, said(cues[last+1].StartMs), v.Duration(), durMs, v.Duration(), said)
 		if !ok {
 			break
 		}
-		outcomeOf(ctx).endAsks++
 		k.logf("%s: the last %d lines (%.0f%%) come after the last heard at the last part's shift; listening once more, at %s", who, len(cues)-1-last, 100*share(), srtStamp(st))
 		w := k.window(ctx, fmt.Sprintf("%s, ending, extra window %d", who, i), v, t, st, durMs, lang)
 		if err := ctx.Err(); err != nil {
@@ -481,6 +486,7 @@ func (k *checker) confirmEnding(ctx context.Context, who string, v video, t medi
 		if w.Err != nil {
 			k.logf("%s: extra window at %s: %v", who, srtStamp(st), w.Err)
 		}
+		ends[st] = w
 		wins = append(wins, w)
 		if err := hear(w); err != nil {
 			return err

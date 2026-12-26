@@ -268,6 +268,69 @@ func TestCheckUnheardEnding(t *testing.T) {
 	}
 }
 
+// Breaks can be placed twice in one check. What the end was heard at the first
+// time counts the second time too, no place is asked again, one that can't be
+// read included, and the limit holds for both times together.
+func TestUnheardEndingHeardOnce(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		heard, fails bool
+	}{{"heard", true, false}, {"unheard", false, false}, {"unreadable", false, true}} {
+		cues := film(43, filmMs)
+		m, q := len(cues)*55/100, len(cues)*82/100
+		sceneGap(cues, m, 4000)
+		place := func(all bool) func(ms int64) (float64, bool) {
+			return func(ms int64) (float64, bool) {
+				if ms < cues[m].StartMs {
+					return float64(ms), true
+				}
+				return float64(ms - 2160), all || ms < cues[q].StartMs
+			}
+		}
+		rnd := lcg(43)
+		var wins []WindowText
+		for _, st := range media.WindowStarts(filmMs) {
+			wins = append(wins, hearWindow(cues, st, place(false), "en", &rnd, true))
+		}
+		fit := fitSubtitle(cues, "en", wins)
+		if len(fit.Segments) != 2 {
+			t.Fatalf("%s: %d parts, want 2", c.name, len(fit.Segments))
+		}
+		r := breakRig(t, cues, place(c.heard), true, 43)
+		reads := 0
+		seen := map[int64]bool{}
+		r.av.onRead = func() error {
+			if seen[r.av.last] {
+				t.Errorf("%s: %s is read again", c.name, srtStamp(r.av.last))
+			}
+			seen[r.av.last] = true
+			if reads++; c.fails {
+				return errors.New("damaged")
+			}
+			return nil
+		}
+		ends := endWindows{}
+		var first error
+		for try := 1; try <= 2; try++ {
+			err := r.k.confirmEnding(t.Context(), "x", r.av, engTrack(), "en", "en", media.WindowMs, cues, wins, nil, ends, fit)
+			if !c.fails && (err == nil) != c.heard {
+				t.Errorf("%s, time %d: %v\n%s", c.name, try, err, r.log)
+			}
+			if try == 1 {
+				first = err
+				if reads == 0 || len(ends) > endMoreWindows {
+					t.Errorf("%s: %d windows read, %d kept", c.name, reads, len(ends))
+				}
+				reads = 0
+				continue
+			}
+			if c.heard && reads > 0 || len(seen) > endAsksMax || (err == nil) != (first == nil) {
+				t.Errorf("%s, the second time: %d windows read, %v, before %v", c.name, reads, err, first)
+			}
+		}
+	}
+}
+
 // A subtitle no line of which is a second off, with a small step near an
 // end: one shift for all would leave that end a second and a half off.
 func TestCheckSmallStepAtAnEnd(t *testing.T) {
