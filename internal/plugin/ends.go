@@ -150,7 +150,10 @@ func (r FitResult) wrongPart(cues []Cue, subLang string, wins []WindowText) (why
 		return "", false
 	}
 	heard, sure := windowShifts(r.anchors), clearWindows(r.anchors)
-	agrees := func(w int) bool { return math.Abs(heard[w]-float64(r.OffsetMs)) <= fitInlierTolMs }
+	agrees := func(w int) bool {
+		return math.Abs(heard[w]-float64(r.OffsetMs)) <= fitInlierTolMs ||
+			slices.ContainsFunc(r.stay, func(g fitSegment) bool { return math.Abs(heard[w]-g.raw) <= fitInlierTolMs })
+	}
 	// A window that hears a song or a scene again, which the subtitle has
 	// only once, matches the lines of the first time. A part that is off
 	// still comes after every line heard before it, and before the later ones.
@@ -284,6 +287,28 @@ func keepEnds(segs []fitSegment, anchors []anchor) []fitSegment {
 	return append(segs, end(ws[len(ws)-1], func(w int) bool { return w > h.LastWin }, h)...)
 }
 
+// leaveEarly leaves the first and the last part as they are when they would
+// only move their lines later by less than fitPreRollMs, the limit for one
+// shift: right subtitles often show a line that much before it is said, and
+// moved they may be late. It gives nil when no part is left to move. A part in
+// the middle moves: none like it has been seen. In 768 checks with wrong times
+// made up, seven fixes moved such an end, and one of them was right to.
+func leaveEarly(segs []fitSegment) []fitSegment {
+	if len(segs) < 2 {
+		return segs
+	}
+	segs = slices.Clone(segs)
+	for _, g := range []*fitSegment{&segs[0], &segs[len(segs)-1]} {
+		if g.OffsetMs > 0 && g.OffsetMs < fitPreRollMs {
+			g.OffsetMs = 0
+		}
+	}
+	if !slices.ContainsFunc(segs, func(g fitSegment) bool { return g.OffsetMs != 0 }) {
+		return nil
+	}
+	return segs
+}
+
 // beyond says whether window w lies further from part g than window o does.
 func beyond(w, o int, g fitSegment) bool {
 	if w < g.FirstWin {
@@ -323,8 +348,13 @@ func (e partError) Unwrap() error { return e.error }
 // that helps (openingUnsure). It gives the windows and the fit used, for the
 // report, with any error.
 func (k *checker) fixWithBreaks(ctx context.Context, who string, v video, t media.Track, lang, subLang string, durMs int64, cues []Cue, wins []WindowText, r FitResult) (SyncFix, []WindowText, FitResult, error) {
+	ends := endWindows{}
 	place := func(r FitResult, wins []WindowText) (fix SyncFix, err error) {
-		if err = k.confirmParts(ctx, who, v, t, lang, subLang, durMs, wins, r); err == nil {
+		more, err := k.confirmParts(ctx, who, v, t, lang, subLang, durMs, cues, wins, ends, r)
+		if err == nil {
+			err = k.confirmEnding(ctx, who, v, t, lang, subLang, durMs, cues, wins, more, ends, r)
+		}
+		if err == nil {
 			fix = SyncFix{OffsetMS: r.OffsetMs, FromFPS: r.FromFPS, ToFPS: r.ToFPS}
 			fix.Breaks, err = k.placeBreaks(ctx, who, v, t, lang, subLang, durMs, cues, wins, r)
 		}
@@ -358,6 +388,146 @@ func (k *checker) fixWithBreaks(ctx context.Context, who string, v video, t medi
 		err = k.openingUnsure(ctx, who, cues, r, fix, odd.at)
 	}
 	return fix, all, r, err
+}
+
+// The lines after the last one heard at the last part's shift take it with
+// nothing to say it holds for them. In a real film the last 18% did, none of
+// them made out, and ended up two seconds early: they were right before. That
+// one film is all the upper limit rests on, so it's no finely measured number.
+// In a film of ordinary length 12% can come after the usual windows with
+// nothing wrong: that many are listened for, but don't stop a fix.
+const (
+	endListenShare  = 0.10 // more of the lines than this are listened for once more
+	endUnheardShare = 0.15 // still unheard after it, more than this stop the fix
+	endMoreWindows  = 2    // the windows for it, at most
+)
+
+// confirmEnding listens once more for the lines after the last one heard at
+// the last part's shift, where most of them are said and no window reached.
+// When they are heard at another shift, or too many are still unheard after
+// it, nothing is sent. wins are the windows of r, more the ones confirmParts
+// heard. What it hears goes into ends, and what is there isn't asked again. A
+// window that gets lost ends the check only when it could have stopped the fix
+// by what it didn't hear.
+func (k *checker) confirmEnding(ctx context.Context, who string, v video, t media.Track, lang, subLang string, durMs int64, cues []Cue, wins, more []WindowText, ends endWindows, r FitResult) error {
+	n := len(r.Segments) - 1
+	if n < 1 || r.staysPut(n) {
+		return nil
+	}
+	if r.k == 0 {
+		r.k = 1
+	}
+	g := r.Segments[n]
+	_, tail := unheardEnds(r.Segments, r.anchors, len(cues))
+	last := len(cues) - 1 - tail // the last line heard at the part's shift
+	// A few lines in each of the windows there, too few in any to count alone,
+	// tell it together: quietEndLines at the part's shift, and more than not.
+	pool := map[int]anchor{} // by line, the nearer one when two windows heard it
+	together := func(as []anchor) {
+		off := func(a anchor) float64 { return math.Abs(a.d - g.raw) }
+		for _, a := range as {
+			if b, had := pool[a.first]; !had || off(a) < off(b) {
+				pool[a.first] = a
+			}
+		}
+		near, all, to := 0, 0, last
+		for _, a := range pool {
+			if a.last <= last {
+				continue
+			}
+			if all++; off(a) <= fitInlierTolMs {
+				near, to = near+1, max(to, a.last)
+			}
+		}
+		if near >= quietEndLines && 2*near > all {
+			last = to
+		}
+	}
+	together(slices.DeleteFunc(slices.Clone(r.anchors), func(a anchor) bool { return a.window <= g.LastWin }))
+	hear := func(w WindowText) error {
+		if w.Err != nil || !heardIn(w, subLang) {
+			return nil
+		}
+		as := slices.DeleteFunc(anchorsFor(r.cands, []WindowText{w}, []bool{true}, r.k, r.words), func(a anchor) bool { return a.last <= last })
+		together(as)
+		if len(as) < fitMinAnchors {
+			return nil
+		}
+		ds, to := make([]float64, len(as)), last
+		for i, a := range as {
+			ds[i] = a.d
+			if math.Abs(a.d-g.raw) < fitTolMs {
+				to = max(to, a.last)
+			}
+		}
+		m := median(ds)
+		if math.Abs(m-g.raw) >= fitTolMs { // nearer, it can be a song (endNear)
+			return partError{fmt.Errorf("%w: a window at %s heard the last lines at %+d ms, not at the last part's %+d ms; the end of the subtitle is not given a shift it isn't heard at",
+				errRule, srtStamp(w.BaseMs), int64(math.Round(m/10)*10), g.OffsetMs), n}
+		}
+		last = max(last, to)
+		return nil
+	}
+	for _, st := range slices.Sorted(maps.Keys(ends)) {
+		if w := ends[st]; !slices.ContainsFunc(more, func(m WindowText) bool { return m.BaseMs == w.BaseMs }) {
+			more = append(slices.Clone(more), w)
+		}
+	}
+	for _, w := range more {
+		if w.BaseMs < wins[g.FirstWin].BaseMs {
+			continue // another part's
+		}
+		if err := hear(w); err != nil {
+			return err
+		}
+	}
+	wins = slices.Concat(wins, more)
+	said := func(ms int64) int64 { return r.scale(ms) + int64(math.Round(g.raw)) }
+	share := func() float64 { return float64(len(cues)-1-last) / float64(len(cues)) }
+	for i := 1; i <= endMoreWindows && share() > endListenShare && len(ends) < endAsksMax; i++ {
+		st, ok := freshStart(cues, nil, wins, ends, said(cues[last+1].StartMs), v.Duration(), durMs, v.Duration(), said)
+		if !ok {
+			break
+		}
+		k.logf("%s: the last %d lines (%.0f%%) come after the last heard at the last part's shift; listening once more, at %s", who, len(cues)-1-last, 100*share(), srtStamp(st))
+		w := k.window(ctx, fmt.Sprintf("%s, ending, extra window %d", who, i), v, t, st, durMs, lang)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var lost error
+		if n, first := lostWindows([]WindowText{w}); errors.Is(w.Err, errASRTimeout) {
+			lost = w.Err
+		} else if n > 0 {
+			lost = fmt.Errorf("%w: an extra window was lost (%v)", errCutOff, first)
+		} else if withoutWords(w, subLang, r.words) {
+			lost = fmt.Errorf("%w: the extra window at %s, at the end, came back without word timings; breaks are fixed only with word timings", errCutOff, srtStamp(st))
+		}
+		if lost != nil && share() > endUnheardShare {
+			return lost
+		}
+		if lost != nil { // so few don't stop the fix, so neither does this
+			k.logf("%s: extra window at %s: %v; going on without it", who, srtStamp(st), lost)
+			w.Err = fmt.Errorf("lost: %v", lost) // not asked again, and no reason to try again
+			ends[st] = w
+			break
+		}
+		if w.Err != nil {
+			k.logf("%s: extra window at %s: %v", who, srtStamp(st), w.Err)
+		}
+		ends[st] = w
+		wins = append(wins, w)
+		if err := hear(w); err != nil {
+			return err
+		}
+	}
+	if share() > endUnheardShare {
+		return partError{fmt.Errorf("%w: the last %d lines (%.0f%%) come after the last line heard at the last part's shift, %+d ms, and no window heard them at it; they are not given a shift nobody heard",
+			errRule, len(cues)-1-last, 100*share(), g.OffsetMs), n}
+	}
+	if share() > endListenShare {
+		k.logf("%s: the last %d lines (%.0f%%) take the last part's shift, %+d ms, and no window heard them at it", who, len(cues)-1-last, 100*share(), g.OffsetMs)
+	}
+	return nil
 }
 
 // openingUnsure decides on a fix that moves the opening with the first part
